@@ -52,16 +52,16 @@ const calcs = [
 for (const c of calcs) {
   const sec = document.createElement('section');
   sec.innerHTML = `<h2>${c.title}</h2>`
-    + c.inputs.map(([k, l]) => `<label>${l}<input type="number" step="any" data-k="${k}"></label>`).join('')
+    + c.inputs.map(([k, l]) => `<label>${l}<input type="text" inputmode="decimal" data-k="${k}"></label>`).join('')
     + c.outputs.map(([l]) => `<div class="out">${l}<b>—</b></div>`).join('');
   const fields = sec.querySelectorAll('input');
   const results = sec.querySelectorAll('.out b');
   sec.addEventListener('input', () => {
     const v = {};
-    fields.forEach(f => v[f.dataset.k] = f.value === '' ? NaN : Number(f.value));
+    fields.forEach(f => v[f.dataset.k] = f.value.trim() === '' ? NaN : Number(f.value.replace(',', '.')));
     c.outputs.forEach(([, fn], i) => {
       const r = fn(v);
-      results[i].textContent = v.dt > 0 && Number.isFinite(r) ? r.toFixed(4) : '—';
+      results[i].textContent = v.dt > 0 && Number.isFinite(r) ? r.toFixed(4).replace('.', ',') : '—';
     });
   });
   document.getElementById('app').append(sec);
