@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Edem Helper</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #f4f5f7; color: #222; margin: 0; padding: 24px; }
+  h1 { margin: 0 0 20px; font-size: 1.5rem; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+  section { background: #fff; border-radius: 8px; padding: 16px 20px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+  h2 { margin: 0 0 12px; font-size: 1.05rem; }
+  label, .out { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; gap: 12px; }
+  input { width: 120px; padding: 4px 6px; font: inherit; text-align: right; }
+  .out { border-top: 1px solid #eee; padding-top: 6px; }
+  .out b { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<h1>Edem Helper</h1>
+<main id="app"></main>
+<script>
+const calcs = [
+  {
+    title: 'Movimento Circular Uniforme (MCU)',
+    inputs: [['th', 'Ângulo desejado [graus]'], ['dt', 'Δt [s]']],
+    outputs: [['Velocidade angular [RPM]', v => v.th / v.dt / 6],
+              ['Velocidade angular [rad/s]', v => v.th / v.dt * Math.PI / 180],
+              ['Velocidade angular [graus/s]', v => v.th / v.dt]],
+  },
+  {
+    title: 'Movimento Retilíneo Uniforme (MRU)',
+    inputs: [['d', 'Distância [m]'], ['dt', 'Δt [s]']],
+    outputs: [['Velocidade [m/s]', v => v.d / v.dt]],
+  },
+  {
+    title: 'Movimento Retilíneo Uniformemente Variado (MRUV)',
+    inputs: [['d', 'Distância [m]'], ['dt', 'Δt [s]'], ['v0', 'Velocidade inicial [m/s]']],
+    outputs: [['Aceleração [m/s²]', v => 2 * (v.d - v.v0 * v.dt) / v.dt ** 2],
+              ['Velocidade final [m/s]', v => v.v0 + 2 * (v.d - v.v0 * v.dt) / v.dt]],
+  },
+  {
+    title: 'Movimento Circular Uniformemente Variado (MCUV)',
+    inputs: [['th', 'Ângulo [graus]'], ['dt', 'Δt [s]'], ['w0', 'Velocidade angular inicial [RPM]']],
+    outputs: [['Aceleração angular [rad/s²]', v => 2 * (v.th - v.w0 * 6 * v.dt) / v.dt ** 2 * Math.PI / 180],
+              ['Aceleração angular [graus/s²]', v => 2 * (v.th - v.w0 * 6 * v.dt) / v.dt ** 2],
+              ['Velocidade angular final [RPM]', v => v.w0 + 2 * (v.th - v.w0 * 6 * v.dt) / v.dt / 6],
+              ['Velocidade angular final [rad/s]', v => (v.w0 * 6 + 2 * (v.th - v.w0 * 6 * v.dt) / v.dt) * Math.PI / 180]],
+  },
+];
+
+for (const c of calcs) {
+  const sec = document.createElement('section');
+  sec.innerHTML = `<h2>${c.title}</h2>`
+    + c.inputs.map(([k, l]) => `<label>${l}<input type="number" step="any" data-k="${k}"></label>`).join('')
+    + c.outputs.map(([l]) => `<div class="out">${l}<b>—</b></div>`).join('');
+  const fields = sec.querySelectorAll('input');
+  const results = sec.querySelectorAll('.out b');
+  sec.addEventListener('input', () => {
+    const v = {};
+    fields.forEach(f => v[f.dataset.k] = f.value === '' ? NaN : Number(f.value));
+    c.outputs.forEach(([, fn], i) => {
+      const r = fn(v);
+      results[i].textContent = v.dt > 0 && Number.isFinite(r) ? r.toFixed(4) : '—';
+    });
+  });
+  document.getElementById('app').append(sec);
+}
+</script>
+</body>
+</html>
