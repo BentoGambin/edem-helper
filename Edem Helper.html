@@ -41,11 +41,10 @@ const calcs = [
   },
   {
     title: 'Movimento Circular Uniformemente Variado (MCUV)',
-    inputs: [['th', 'Ângulo [graus]'], ['dt', 'Δt [s]'], ['w0', 'Velocidade angular inicial [RPM]']],
-    outputs: [['Aceleração angular [rad/s²]', v => 2 * (v.th - v.w0 * 6 * v.dt) / v.dt ** 2 * Math.PI / 180],
-              ['Aceleração angular [graus/s²]', v => 2 * (v.th - v.w0 * 6 * v.dt) / v.dt ** 2],
-              ['Velocidade angular final [RPM]', v => v.w0 + 2 * (v.th - v.w0 * 6 * v.dt) / v.dt / 6],
-              ['Velocidade angular final [rad/s]', v => (v.w0 * 6 + 2 * (v.th - v.w0 * 6 * v.dt) / v.dt) * Math.PI / 180]],
+    inputs: [['w0', 'Velocidade angular inicial [RPM]'], ['w', 'Velocidade angular final [RPM]'], ['dt', 'Δt [s]']],
+    outputs: [['Aceleração angular [rad/s²]', v => (v.w - v.w0) * 6 / v.dt * Math.PI / 180],
+              ['Aceleração angular [graus/s²]', v => (v.w - v.w0) * 6 / v.dt],
+              ['Ângulo percorrido [graus]', v => (v.w0 + v.w) / 2 * 6 * v.dt]],
   },
 ];
 
