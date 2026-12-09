@@ -7,9 +7,15 @@
 <style>
   body { font-family: system-ui, sans-serif; background: #f4f5f7; color: #222; margin: 0; padding: 24px; }
   h1 { margin: 0 0 20px; font-size: 1.5rem; }
-  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
-  section { background: #fff; border-radius: 8px; padding: 16px 20px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
-  h2 { margin: 0 0 12px; font-size: 1.05rem; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(600px, 1fr)); gap: 16px; }
+  .body { display: flex; align-items: center; gap: 16px; }
+  .fields { flex: 1; }
+  .body svg { width: 240px; flex: none; }
+  .body text { font-size: 10px; fill: #444; text-anchor: middle; }
+  details { align-self: start; background: #fff; border-radius: 8px; padding: 16px 20px; box-shadow: 0 1px 3px rgba(0,0,0,.1); }
+  summary { cursor: pointer; }
+  details[open] summary { margin-bottom: 12px; }
+  h2 { display: inline; margin: 0; font-size: 1.05rem; }
   label, .out { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; gap: 12px; }
   input { width: 120px; padding: 4px 6px; font: inherit; text-align: right; }
   .out { border-top: 1px solid #eee; padding-top: 6px; }
@@ -19,25 +25,59 @@
 <body>
 <h1>Edem Helper</h1>
 <main id="app"></main>
+<svg width="0" height="0" style="position:absolute"><defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#d33"/></marker></defs></svg>
 <script>
 const calcs = [
+  {
+    title: 'Movimento Retilíneo Uniforme (MRU)',
+    inputs: [['d', 'Distância [m]'], ['dt', 'Δt [s]']],
+    outputs: [['Velocidade [m/s]', v => v.d / v.dt]],
+    svg: `<svg viewBox="0 0 120 120">
+      <line x1="15" y1="45" x2="110" y2="45" stroke="#d33" marker-end="url(#arr)"/>
+      <text x="60" y="36">v constante</text>
+      <line x1="5" y1="78" x2="115" y2="78" stroke="#bbb"/>
+      <circle cx="15" cy="72" r="6" fill="#2a6fdb" opacity=".25"/>
+      <circle cx="45" cy="72" r="6" fill="#2a6fdb" opacity=".5"/>
+      <circle cx="75" cy="72" r="6" fill="#2a6fdb" opacity=".75"/>
+      <circle cx="105" cy="72" r="6" fill="#2a6fdb"/>
+      <path d="M15 92V98H105V92" fill="none" stroke="#888"/>
+      <text x="60" y="112">d</text></svg>`,
+  },
   {
     title: 'Movimento Circular Uniforme (MCU)',
     inputs: [['th', 'Ângulo desejado [graus]'], ['dt', 'Δt [s]']],
     outputs: [['Velocidade angular [RPM]', v => v.th / v.dt / 6],
               ['Velocidade angular [rad/s]', v => v.th / v.dt * Math.PI / 180],
               ['Velocidade angular [graus/s]', v => v.th / v.dt]],
-  },
-  {
-    title: 'Movimento Retilíneo Uniforme (MRU)',
-    inputs: [['d', 'Distância [m]'], ['dt', 'Δt [s]']],
-    outputs: [['Velocidade [m/s]', v => v.d / v.dt]],
+    svg: `<svg viewBox="0 0 120 120">
+      <circle cx="60" cy="60" r="40" fill="none" stroke="#bbb"/>
+      <line x1="60" y1="60" x2="100" y2="60" stroke="#888"/>
+      <line x1="60" y1="60" x2="80" y2="25.4" stroke="#888"/>
+      <path d="M75 60A15 15 0 0 0 67.5 47" fill="none" stroke="#2a6fdb"/>
+      <text x="80" y="52">θ</text>
+      <path d="M107 42.9A50 50 0 0 0 68.7 10.8" fill="none" stroke="#d33" marker-end="url(#arr)"/>
+      <circle cx="80" cy="25.4" r="5" fill="#2a6fdb"/>
+      <circle cx="60" cy="60" r="2" fill="#888"/>
+      <text x="60" y="116">ω constante</text></svg>`,
   },
   {
     title: 'Movimento Retilíneo Uniformemente Variado (MRUV)',
     inputs: [['d', 'Distância [m]'], ['dt', 'Δt [s]'], ['v0', 'Velocidade inicial [m/s]']],
     outputs: [['Aceleração [m/s²]', v => 2 * (v.d - v.v0 * v.dt) / v.dt ** 2],
               ['Velocidade final [m/s]', v => v.v0 + 2 * (v.d - v.v0 * v.dt) / v.dt]],
+    svg: `<svg viewBox="0 0 120 120">
+      <line x1="15" y1="45" x2="110" y2="45" stroke="#d33" marker-end="url(#arr)"/>
+      <text x="60" y="36">a constante</text>
+      <line x1="5" y1="78" x2="115" y2="78" stroke="#bbb"/>
+      <circle cx="10" cy="72" r="5" fill="#2a6fdb" opacity=".2"/>
+      <circle cx="20" cy="72" r="5" fill="#2a6fdb" opacity=".4"/>
+      <circle cx="40" cy="72" r="5" fill="#2a6fdb" opacity=".6"/>
+      <circle cx="70" cy="72" r="5" fill="#2a6fdb" opacity=".8"/>
+      <circle cx="108" cy="72" r="5" fill="#2a6fdb"/>
+      <text x="10" y="62">v₀</text>
+      <text x="108" y="62">v</text>
+      <path d="M10 92V98H108V92" fill="none" stroke="#888"/>
+      <text x="60" y="112">d</text></svg>`,
   },
   {
     title: 'Movimento Circular Uniformemente Variado (MCUV)',
@@ -45,14 +85,27 @@ const calcs = [
     outputs: [['Aceleração angular [rad/s²]', v => (v.w - v.w0) * 6 / v.dt * Math.PI / 180],
               ['Aceleração angular [graus/s²]', v => (v.w - v.w0) * 6 / v.dt],
               ['Ângulo percorrido [graus]', v => (v.w0 + v.w) / 2 * 6 * v.dt]],
+    svg: `<svg viewBox="0 0 120 120">
+      <circle cx="60" cy="60" r="40" fill="none" stroke="#bbb"/>
+      <circle cx="60" cy="60" r="2" fill="#888"/>
+      <line x1="94.6" y1="40" x2="89.6" y2="31.3" stroke="#d33" marker-end="url(#arr)"/>
+      <line x1="40" y1="25.4" x2="24.4" y2="34.4" stroke="#d33" marker-end="url(#arr)"/>
+      <line x1="25.4" y1="80" x2="38.4" y2="102.5" stroke="#d33" marker-end="url(#arr)"/>
+      <circle cx="94.6" cy="40" r="4" fill="#2a6fdb" opacity=".35"/>
+      <circle cx="40" cy="25.4" r="4" fill="#2a6fdb" opacity=".65"/>
+      <circle cx="25.4" cy="80" r="5" fill="#2a6fdb"/>
+      <text x="60" y="64">α</text>
+      <text x="85" y="116">ω₀ → ω</text></svg>`,
   },
 ];
 
 for (const c of calcs) {
-  const sec = document.createElement('section');
-  sec.innerHTML = `<h2>${c.title}</h2>`
+  const sec = document.createElement('details');
+  sec.open = true;
+  sec.innerHTML = `<summary><h2>${c.title}</h2></summary><div class="body"><div class="fields">`
     + c.inputs.map(([k, l]) => `<label>${l}<input type="text" inputmode="decimal" data-k="${k}"></label>`).join('')
-    + c.outputs.map(([l]) => `<div class="out">${l}<b>—</b></div>`).join('');
+    + c.outputs.map(([l]) => `<div class="out">${l}<b>—</b></div>`).join('')
+    + `</div>${c.svg}</div>`;
   const fields = sec.querySelectorAll('input');
   const results = sec.querySelectorAll('.out b');
   sec.addEventListener('input', () => {
