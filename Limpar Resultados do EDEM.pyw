@@ -2,7 +2,7 @@
 import ctypes
 import shutil
 from pathlib import Path
-from tkinter import Tk, Text, filedialog, messagebox, ttk
+from tkinter import Tk, Text, filedialog, messagebox, simpledialog, ttk
 
 ctypes.windll.shcore.SetProcessDpiAwareness(1)
 root = Tk()
@@ -11,12 +11,19 @@ src = filedialog.askdirectory(title="Selecione a pasta para limpar")
 if not src:
     raise SystemExit("Nenhuma pasta selecionada.")
 src = Path(src)
+n = simpledialog.askinteger(
+    "Frames", "Manter quantos frames finais dos resultados?\n(0 = apenas o 0.h5)",
+    initialvalue=0, minvalue=0,
+)
+if n is None:
+    raise SystemExit("Cancelado.")
 
 dems = list(src.rglob("*.dem"))
+kept = f"o 0.h5 e os últimos {n} frames" if n else "o 0.h5"
 if not messagebox.askyesno(
     "Limpar resultados do EDEM",
     f"{len(dems)} projetos encontrados em:\n{src}\n\n"
-    "Todos os resultados serão apagados, mantendo apenas o 0.h5.\nContinuar?",
+    f"Todos os resultados serão apagados, mantendo apenas {kept}.\nContinuar?",
 ):
     raise SystemExit("Cancelado.")
 
@@ -44,9 +51,11 @@ for i, dem in enumerate(dems, 1):
     else:
         if not (data / "0.h5").exists():
             log.insert("end", f"  aviso: {data.name}/0.h5 não existe\n")
+        frames = sorted((p for p in data.glob("*.h5") if p.stem.isdigit() and int(p.stem) > 0), key=lambda p: int(p.stem))
+        keep = {"0.h5"} | {p.name for p in (frames[-n:] if n else [])}
         removed = 0
         for item in data.iterdir():
-            if item.name == "0.h5":
+            if item.name in keep:
                 continue
             if item.is_dir():
                 shutil.rmtree(item)
