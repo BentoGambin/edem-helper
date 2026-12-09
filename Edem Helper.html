@@ -18,6 +18,7 @@
   h2 { display: inline; margin: 0; font-size: 1.05rem; }
   label, .out { display: flex; justify-content: space-between; align-items: center; margin: 6px 0; gap: 12px; }
   input { width: 120px; padding: 4px 6px; font: inherit; text-align: right; }
+  select { padding: 4px 6px; font: inherit; }
   .out { border-top: 1px solid #eee; padding-top: 6px; }
   .out b { font-variant-numeric: tabular-nums; }
 </style>
@@ -62,9 +63,20 @@ const calcs = [
   },
   {
     title: 'Movimento Retilíneo Uniformemente Variado (MRUV)',
-    inputs: [['d', 'Distância [m]'], ['dt', 'Δt [s]'], ['v0', 'Velocidade inicial [m/s]']],
-    outputs: [['Aceleração [m/s²]', v => 2 * (v.d - v.v0 * v.dt) / v.dt ** 2],
-              ['Velocidade final [m/s]', v => v.v0 + 2 * (v.d - v.v0 * v.dt) / v.dt]],
+    modes: [
+      {
+        name: 'Balizar por distância total',
+        inputs: [['d', 'Distância [m]'], ['dt', 'Δt [s]'], ['v0', 'Velocidade inicial [m/s]']],
+        outputs: [['Aceleração [m/s²]', v => 2 * (v.d - v.v0 * v.dt) / v.dt ** 2],
+                  ['Velocidade final [m/s]', v => v.v0 + 2 * (v.d - v.v0 * v.dt) / v.dt]],
+      },
+      {
+        name: 'Balizar por velocidade final',
+        inputs: [['vf', 'Velocidade final [m/s]'], ['dt', 'Δt [s]'], ['v0', 'Velocidade inicial [m/s]']],
+        outputs: [['Aceleração [m/s²]', v => (v.vf - v.v0) / v.dt],
+                  ['Distância [m]', v => (v.v0 + v.vf) / 2 * v.dt]],
+      },
+    ],
     svg: `<svg viewBox="0 0 120 120">
       <line x1="15" y1="45" x2="110" y2="45" stroke="#d33" marker-end="url(#arr)"/>
       <text x="60" y="36">a constante</text>
@@ -102,20 +114,33 @@ const calcs = [
 for (const c of calcs) {
   const sec = document.createElement('details');
   sec.open = true;
+  const modes = c.modes || [c];
   sec.innerHTML = `<summary><h2>${c.title}</h2></summary><div class="body"><div class="fields">`
-    + c.inputs.map(([k, l]) => `<label>${l}<input type="text" inputmode="decimal" data-k="${k}"></label>`).join('')
-    + c.outputs.map(([l]) => `<div class="out">${l}<b>—</b></div>`).join('')
-    + `</div>${c.svg}</div>`;
-  const fields = sec.querySelectorAll('input');
-  const results = sec.querySelectorAll('.out b');
-  sec.addEventListener('input', () => {
+    + (c.modes ? `<label>Modo<select>${modes.map((m, i) => `<option value="${i}">${m.name}</option>`).join('')}</select></label>` : '')
+    + `<div class="io"></div></div>${c.svg}</div>`;
+  const io = sec.querySelector('.io');
+  const select = sec.querySelector('select');
+  let mode;
+  const update = () => {
     const v = {};
-    fields.forEach(f => v[f.dataset.k] = f.value.trim() === '' ? NaN : Number(f.value.replace(',', '.')));
-    c.outputs.forEach(([, fn], i) => {
+    io.querySelectorAll('input').forEach(f => v[f.dataset.k] = f.value.trim() === '' ? NaN : Number(f.value.replace(',', '.')));
+    const results = io.querySelectorAll('.out b');
+    mode.outputs.forEach(([, fn], i) => {
       const r = fn(v);
       results[i].textContent = v.dt > 0 && Number.isFinite(r) ? r.toFixed(4).replace('.', ',') : '—';
     });
-  });
+  };
+  const render = () => {
+    const old = {};
+    io.querySelectorAll('input').forEach(f => old[f.dataset.k] = f.value);
+    mode = modes[select ? select.value : 0];
+    io.innerHTML = mode.inputs.map(([k, l]) => `<label>${l}<input type="text" inputmode="decimal" data-k="${k}" value="${old[k] ?? ''}"></label>`).join('')
+      + mode.outputs.map(([l]) => `<div class="out">${l}<b>—</b></div>`).join('');
+    update();
+  };
+  render();
+  select?.addEventListener('change', render);
+  io.addEventListener('input', update);
   document.getElementById('app').append(sec);
 }
 </script>
