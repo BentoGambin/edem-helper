@@ -10,7 +10,7 @@ Small standalone tools for working with EDEM (DEM simulation software). No build
 ## Conventions
 
 - All user-facing text (UI, dialogs, log messages, README) is in Portuguese (pt-BR). Numbers in the HTML are shown with a decimal comma and accept `,` or `.` as input.
-- Python scripts are `.pyw` (no console window) and use only the standard library, so users can double-click them on Windows with plain Python installed. Exception: `Nova Analise do EDEM.pyw` needs `h5py` (shows an install hint if missing).
+- Python scripts are `.pyw` (no console window) and use only the standard library, so users can double-click them on Windows with plain Python installed. Exceptions: `Nova Analise do EDEM.pyw` needs `h5py`, and `Copiar`/`Limpar` import it only when keeping N > 0 frames (all show an install hint if missing). The frame renumbering/CreatorData relinking code is intentionally duplicated in the three scripts.
 - Both scripts share the same structure: DPI awareness via `ctypes`, hidden Tk root with a base64 `ICON`, folder picker, `askinteger` for N frames, then a progress bar + `Text` log while looping over `rglob("*.dem")` and `<stem>_data`. Follow it for new tools.
 - Result frames are `<n>.h5` files in `<stem>_data`; `0.h5` is the initial state and is always kept.
 

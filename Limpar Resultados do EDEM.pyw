@@ -20,6 +20,13 @@ n = simpledialog.askinteger(
 )
 if n is None:
     raise SystemExit("Cancelado.")
+if n:
+    try:
+        import h5py
+        import numpy as np
+    except ImportError:
+        messagebox.showerror("Limpar resultados do EDEM", "Manter frames precisa do h5py.\nInstale com:  pip install h5py")
+        raise SystemExit
 
 dems = list(src.rglob("*.dem"))
 kept = f"o 0.h5 e os últimos {n} frames" if n else "o 0.h5"
@@ -55,7 +62,28 @@ for i, dem in enumerate(dems, 1):
         if not (data / "0.h5").exists():
             log.insert("end", f"  aviso: {data.name}/0.h5 não existe\n")
         frames = sorted((p for p in data.glob("*.h5") if p.stem.isdigit() and int(p.stem) > 0), key=lambda p: int(p.stem))
-        keep = {"0.h5"} | {p.name for p in (frames[-n:] if n else [])}
+        last = frames[-n:] if n else []
+
+        # Kept frames will be renumbered 1..n (EDEM needs frames without gaps). Each frame points at the
+        # CreatorData stored in the frame where the setup last changed, which may be deleted below, so it is
+        # moved/copied into the first kept frame using it before anything is removed.
+        ci_map = {0: 0}
+        for j, p in enumerate(last, 1):
+            m = int(p.stem)
+            with h5py.File(p, "r+") as f:
+                cd = f.require_group("CreatorData")
+                for ts in f["TimestepData"].values():
+                    ci = int(ts.attrs["creatordata index"])
+                    if ci not in ci_map:
+                        ci_map[ci] = j
+                        if ci == m and m != j:
+                            cd.move(str(m), str(j))
+                        elif ci != m:
+                            with h5py.File(data / f"{ci}.h5", "r") as s:
+                                s.copy(s[f"CreatorData/{ci}"], cd, name=str(j))
+                    ts.attrs["creatordata index"] = np.uint32(ci_map[ci])
+
+        keep = {"0.h5"} | {p.name for p in last}
         removed = 0
         for item in data.iterdir():
             if item.name in keep:
@@ -66,6 +94,13 @@ for i, dem in enumerate(dems, 1):
                 item.unlink()
             removed += 1
         log.insert("end", f"  {removed} itens removidos\n")
+
+        for j, p in enumerate(last, 1):
+            p.rename(data / f"{j}.h5")
+        if last:
+            with h5py.File(dem, "r+") as f:
+                f.attrs["num timesteps"] = np.int32(len(last) + 1)
+            log.insert("end", f"  frames mantidos renumerados: {', '.join(p.stem for p in last)} -> 1 a {len(last)}\n")
 
     bar["value"] = i
     status["text"] = f"{i} / {len(dems)} projetos"

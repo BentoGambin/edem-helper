@@ -5,7 +5,7 @@ Ferramentas para auxiliar no uso do EDEM.
 ## Requisitos
 
 - Os scripts `.pyw` precisam do [Python 3](https://www.python.org/downloads/) para Windows (o instalador oficial já inclui o tkinter). Basta dar dois cliques no arquivo.
-- O `Nova Analise do EDEM.pyw` precisa também do `h5py` (o `numpy` é instalado junto):
+- O `Nova Analise do EDEM.pyw`, e o `Copiar`/`Limpar` quando mantêm frames dos resultados, precisam também do `h5py` (o `numpy` é instalado junto):
 
   ```
   pip install h5py
@@ -19,7 +19,7 @@ Calculadora para auxiliar na configuração de cinemáticas no EDEM (MCU, MRU, M
 
 ## Copiar Projetos do EDEM.pyw
 
-Copia todos os projetos (`.dem`) de uma pasta e subpastas para outra pasta, mantendo a estrutura, levando apenas os arquivos de entrada (`.dem`, `.dfg`, `.efd`, `.ess`, `.ptf`), o `0.h5` inicial e, opcionalmente, os últimos N frames dos resultados.
+Copia todos os projetos (`.dem`) de uma pasta e subpastas para outra pasta, mantendo a estrutura, levando apenas os arquivos de entrada (`.dem`, `.dfg`, `.efd`, `.ess`, `.ptf`), o `0.h5` inicial e, opcionalmente, os últimos N frames dos resultados (renumerados como 1 a N na cópia).
 
 ## Nova Analise do EDEM.pyw
 
@@ -32,4 +32,4 @@ Requer o `h5py` (ver [Requisitos](#requisitos)).
 
 ## Limpar Resultados do EDEM.pyw
 
-Apaga os resultados de todos os projetos (`.dem`) da pasta selecionada e subpastas, mantendo apenas o `0.h5` e, opcionalmente, os últimos N frames em cada pasta `<projeto>_data`. Pede confirmação antes de apagar; os arquivos não vão para a lixeira.
+Apaga os resultados de todos os projetos (`.dem`) da pasta selecionada e subpastas, mantendo apenas o `0.h5` e, opcionalmente, os últimos N frames em cada pasta `<projeto>_data` (renumerados como 1 a N). Pede confirmação antes de apagar; os arquivos não vão para a lixeira.
