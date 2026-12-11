@@ -3,15 +3,15 @@
 Small standalone tools for working with EDEM (DEM simulation software). No build, no dependencies, no tests.
 
 - `Edem Helper.html` — single-file kinematics calculator (MRU, MCU, MRUV, MCUV). Each calculator is an entry in the `calcs` array (`inputs`, `outputs` as `[label, fn]`, optional `modes`, inline `svg`). Open directly in a browser.
-- `Copiar Projetos do EDEM.pyw` — copies `.dem` projects (input files + `0.h5` + optional last N frames) to another folder.
-- `Nova Analise do EDEM.pyw` — tkinter form: copies a `.dem` under a new name/folder, optionally swapping bulk materials from the user's EDEM library (`~/Documents/Altair/EDEM/materialsDB.h5`) and/or copying a time range of result frames. Edits HDF5 with `h5py`.
+- `Duplicar Análise do EDEM.pyw` — tkinter form: copies a `.dem` under a new name/folder, optionally swapping bulk materials from the user's EDEM library (`~/Documents/Altair/EDEM/materialsDB.h5`) and/or copying a time range of result frames. Edits HDF5 with `h5py`.
+- `Criar Atalhos.pyw` — creates Start Menu shortcuts (`%APPDATA%\...\Start Menu\Programs\Edem Helper`) for every `.pyw` that has an `ICON` (target: `pythonw.exe` next to `sys.executable`) and for the calculator; icons are written as PNG-in-ICO to `%LOCALAPPDATA%\Edem Helper`, the calculator's drawn from its SVG favicon. Shortcuts via PowerShell `WScript.Shell`. A new tool gets a shortcut automatically if it has an `ICON`.
 - `Limpar Resultados do EDEM.pyw` — deletes results in each `<project>_data` folder, keeping `0.h5` + optional last N frames. Deletion is permanent (no recycle bin): treat changes here with care.
 
 ## Conventions
 
 - All user-facing text (UI, dialogs, log messages, README) is in Portuguese (pt-BR). Numbers in the HTML are shown with a decimal comma and accept `,` or `.` as input.
-- Python scripts are `.pyw` (no console window) and use only the standard library, so users can double-click them on Windows with plain Python installed. Exceptions: `Nova Analise do EDEM.pyw` needs `h5py`, and `Copiar`/`Limpar` import it only when keeping N > 0 frames (all show an install hint if missing). The frame renumbering/CreatorData relinking code is intentionally duplicated in the three scripts.
-- Both scripts share the same structure: DPI awareness via `ctypes`, hidden Tk root with a base64 `ICON`, folder picker, `askinteger` for N frames, then a progress bar + `Text` log while looping over `rglob("*.dem")` and `<stem>_data`. Follow it for new tools.
+- Python scripts are `.pyw` (no console window) and use only the standard library, so users can double-click them on Windows with plain Python installed. Exceptions: `Duplicar Análise do EDEM.pyw` needs `h5py`, and `Limpar` imports it only when keeping N > 0 frames (both show an install hint if missing). The frame renumbering/CreatorData relinking code is intentionally duplicated in both scripts.
+- Scripts start with DPI awareness via `ctypes` and a Tk root with a base64 `ICON` (also used for the Start Menu shortcut). `Limpar` is a dialog chain (folder picker, `askinteger`, then progress bar + `Text` log over `rglob("*.dem")`); `Duplicar Análise` is a single form window. Follow these for new tools.
 - Result frames are `<n>.h5` files in `<stem>_data`; `0.h5` is the initial state and is always kept.
 
 ## EDEM file format (HDF5, verified with EDEM 2026 / edempy)

@@ -1,4 +1,4 @@
-"""Create a new EDEM analysis from an existing one, optionally replacing bulk materials from the EDEM library."""
+"""Duplicate an EDEM analysis, optionally replacing bulk materials from the EDEM library."""
 import ctypes
 import shutil
 from pathlib import Path
@@ -8,7 +8,7 @@ try:
     import h5py
     import numpy as np
 except ImportError:
-    messagebox.showerror("Nova análise EDEM", "Este programa precisa do h5py.\nInstale com:  pip install h5py")
+    messagebox.showerror("Duplicar análise EDEM", "Este programa precisa do h5py.\nInstale com:  pip install h5py")
     raise SystemExit
 
 SIDE_EXTS = [".dfg", ".efd", ".ess", ".ptf"]
@@ -19,7 +19,7 @@ ICON = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAATlUlEQVR42u1be3Bc1Xn/feec
 ctypes.windll.shcore.SetProcessDpiAwareness(1)
 root = Tk()
 root.iconphoto(True, PhotoImage(data=ICON))
-root.title("Nova análise EDEM")
+root.title("Duplicar análise EDEM")
 
 lib = h5py.File(LIBRARY, "r")["MaterialDatabase"] if LIBRARY.exists() else None
 lib_bulk = sorted(lib["BulkMaterial"]) if lib else []
@@ -81,7 +81,7 @@ def on_swap(_=None):
 
 def confirm():
     if not dem_var.get() or not name_var.get().strip() or not dst_var.get():
-        messagebox.showerror("Nova análise EDEM", "Selecione a análise, o nome e a pasta de destino.")
+        messagebox.showerror("Duplicar análise EDEM", "Selecione a análise, o nome e a pasta de destino.")
         return
     dem, name, dst = Path(dem_var.get()), name_var.get().strip(), Path(dst_var.get())
     src_data, out = dem.parent / f"{dem.stem}_data", dst / f"{name}_data"
@@ -92,15 +92,15 @@ def confirm():
         try:
             t0, t1 = float(t0_var.get().replace(",", ".")), float(t1_var.get().replace(",", "."))
         except ValueError:
-            messagebox.showerror("Nova análise EDEM", "Intervalo de tempo inválido.")
+            messagebox.showerror("Duplicar análise EDEM", "Intervalo de tempo inválido.")
             return
         sel = [p for t, p in frames if t0 <= t <= t1]
         if not sel:
-            messagebox.showerror("Nova análise EDEM", "Nenhum frame no intervalo de tempo informado.")
+            messagebox.showerror("Duplicar análise EDEM", "Nenhum frame no intervalo de tempo informado.")
             return
 
     if (dst / f"{name}.dem").exists() or out.exists():
-        messagebox.showerror("Nova análise EDEM", f"Já existe uma análise \"{name}\" em:\n{dst}")
+        messagebox.showerror("Duplicar análise EDEM", f"Já existe uma análise \"{name}\" em:\n{dst}")
         return
 
     # Check every interaction the new materials need exists in the library before writing anything.
@@ -117,7 +117,7 @@ def confirm():
         else:
             missing.append(f"{a} ~ {b}")
     if missing:
-        messagebox.showerror("Nova análise EDEM", "Interações não encontradas na biblioteca de materiais:\n\n"
+        messagebox.showerror("Duplicar análise EDEM", "Interações não encontradas na biblioteca de materiais:\n\n"
                              + "\n".join(sorted(missing)))
         return
 
