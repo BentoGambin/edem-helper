@@ -19,7 +19,10 @@ Small standalone tools for working with EDEM (DEM simulation software). No build
 - `.dem` attr `num timesteps` = number of frames; readers expect every `0.h5 .. (num-1).h5` with no gaps.
 - Each frame's `TimestepData/<time>` has attr `creatordata index` (uint32) pointing at `CreatorData/<i>`, stored only in frame `i.h5` (where the setup last changed). Copying a subset of frames requires renumbering and moving/copying the referenced `CreatorData`.
 - Setup (`CreatorData/<i>`): `Materials` (`type` 1 = bulk, 0 = equipment), `Interactions` (key `A~B`, names sorted), `ParticleTypes/<id>` (attr `material name`), `SizeDistributions/<particle name>`, factories at `GeometryGroups/*/Factories/*` (`FactType/type names`, `FactSize/<particle name>`). Names are UTF-8 bytes.
+- EDEM writes `Materials` sorted by name and `Interactions` keys with the two names sorted. Factories also exist in `TimestepData/<t0>/GeometryGroups/*/Factories/*` (only `FactSize/<particle name>` there).
 - Library `materialsDB.h5`: `MaterialDatabase/BulkMaterial/<name>` (material + one particle + size distribution), `EquipmentMaterial/<name>`, `Interaction/<A>~<B>` (self: `<A>~~<A>`), same dtypes as the deck.
+- Library entries saved by older EDEM (`svn path` `releases/2025.1.1`, e.g. Farelo D10, Soja D10) use an old layout EDEM 2026 refuses in a deck: particle has `raw inertia` attr instead of `moment of inertia` dataset, no `auto rotate particle`/`properties transform`, mask 123391 (new: 254463); size distribution lacks the `shape` subgroup; interaction keys not sorted. EDEM converts them on import; the script does the same.
+- Reference for checks: EDEM's own Save As + material swap (`SEM REDUCAO - FARELO - 1000Tph - REF.dem` in TCSE-42) matches the script's `.dem` and `0.h5` exactly.
 - Verify generated projects by opening them with `edempy.Deck(path)` (installed in the user site-packages).
 - When a tool's behaviour changes or a tool is added, update its section in `README.md`.
 - Scripts are flat top-level code; no functions or modules unless needed.

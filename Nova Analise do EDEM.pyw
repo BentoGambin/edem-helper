@@ -161,7 +161,10 @@ def confirm():
             for i, r in enumerate(mats):
                 if r["name"].decode() in swap:
                     mats[i] = lib["BulkMaterial"][swap[r["name"].decode()]]["Materials"][0]
-            c["Materials"][...] = mats
+            # EDEM keeps materials sorted by name and interaction keys as "A~B" with the names sorted.
+            c["Materials"][...] = np.array(sorted(mats, key=lambda r: r["name"]), dtype=mats.dtype)
+            for r in new_ints:
+                r["key"] = b"~".join(sorted(r["key"].split(b"~")))
             del c["Interactions"]
             c.create_dataset("Interactions", data=np.array(sorted(new_ints, key=lambda r: r["key"]), dtype=ints.dtype))
 
@@ -173,18 +176,35 @@ def confirm():
                 olds = [k for k, p in c["ParticleTypes"].items() if p.attrs["material name"].decode() == old]
                 for k in olds[:1]:
                     old_p = c["ParticleTypes"][k].attrs["name"].decode()
-                    ptype = c["ParticleTypes"][k].attrs["particle type"]
+                    orig = dict(c["ParticleTypes"][k].attrs)
                     del c["ParticleTypes"][k]
                     lib.file.copy(lp, c["ParticleTypes"], name=k)
-                    c["ParticleTypes"][k].attrs["particle type"] = ptype
+                    p = c["ParticleTypes"][k]
+                    p.attrs["particle type"] = orig["particle type"]
+                    # Library entries saved by older EDEM versions lack some attributes, keep the inertia
+                    # as "raw inertia" and have an older mask; EDEM 2026 refuses to open them, so bring them
+                    # to the current layout.
+                    for a in orig.keys() - p.attrs.keys() - {"raw inertia"}:
+                        p.attrs[a] = orig[a]
+                    if "raw inertia" in p.attrs:
+                        p.create_dataset("moment of inertia", data=np.r_[p.attrs["raw inertia"], 0.0, 0.0, 0.0])
+                        del p.attrs["raw inertia"]
+                        p.attrs["mask"] = orig["mask"]
+                    old_sd = c["SizeDistributions"][old_p]
+                    shape = dict(old_sd["shape"].attrs) if "shape" in old_sd else None
                     del c["SizeDistributions"][old_p]
                     lib.file.copy(lb["SizeDistributions"][new_p], c["SizeDistributions"], name=new_p)
-                    for g in c["GeometryGroups"].values():
-                        for fac in g.get("Factories", {}).values():
-                            if fac["FactType/type names"][()] == old_p.encode():
-                                fac["FactType/type names"][()] = new_p.encode()
-                            if old_p in fac["FactSize"]:
-                                fac["FactSize"].move(old_p, new_p)
+                    if shape is not None and "shape" not in c["SizeDistributions"][new_p]:
+                        c["SizeDistributions"][new_p].create_group("shape").attrs.update(shape)
+                    # Factories are stored in the setup and again in the initial timestep (FactSize only there).
+                    for gg in (c["GeometryGroups"], next(iter(f["TimestepData"].values()))["GeometryGroups"]):
+                        for g in gg.values():
+                            for fac in g.get("Factories", {}).values():
+                                tn = fac.get("FactType/type names")
+                                if tn is not None and tn[()] == old_p.encode():
+                                    tn[()] = new_p.encode()
+                                if old_p in fac.get("FactSize", {}):
+                                    fac["FactSize"].move(old_p, new_p)
                     log.insert("end", f"  partícula {old_p} -> {new_p}\n")
                 for k in olds[1:]:
                     log.insert("end", f"  aviso: partícula {c['ParticleTypes'][k].attrs['name'].decode()} "
