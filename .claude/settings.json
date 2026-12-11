@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python -c \"import json,sys; p=json.load(sys.stdin)['tool_input']['file_path']; p.endswith(('.py','.pyw')) and compile(open(p,encoding='utf-8').read(), p, 'exec')\" || exit 2"
+            "command": "python -c \"import json,sys; p=json.loads(sys.stdin.buffer.read())['tool_input']['file_path']; p.endswith(('.py','.pyw')) and compile(open(p,encoding='utf-8').read(), p, 'exec')\" || exit 2"
           }
         ]
       }

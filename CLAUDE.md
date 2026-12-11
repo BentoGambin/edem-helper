@@ -11,7 +11,7 @@ Small standalone tools for working with EDEM (DEM simulation software). No build
 
 - All user-facing text (UI, dialogs, log messages, README) is in Portuguese (pt-BR). Numbers in the HTML are shown with a decimal comma and accept `,` or `.` as input.
 - Python scripts are `.pyw` (no console window) and use only the standard library, so users can double-click them on Windows with plain Python installed. Exceptions: `Duplicar Análise do EDEM.pyw` needs `h5py`, and `Limpar` imports it only when keeping N > 0 frames (both show an install hint if missing). The frame renumbering/CreatorData relinking code is intentionally duplicated in both scripts.
-- Scripts start with DPI awareness via `ctypes` and a Tk root with a base64 `ICON` (also used for the Start Menu shortcut). `Limpar` is a dialog chain (folder picker, `askinteger`, then progress bar + `Text` log over `rglob("*.dem")`); `Duplicar Análise` is a single form window. Follow these for new tools.
+- Scripts start with DPI awareness via `ctypes`, their own AppUserModelID (`EdemHelper.<Tool>`, so the taskbar shows the tool's icon instead of Python's) and a Tk root with a base64 `ICON` (also used for the Start Menu shortcut). `Limpar` is a dialog chain (folder picker, `askinteger`, then progress bar + `Text` log over `rglob("*.dem")`); `Duplicar Análise` is a single form window. Follow these for new tools.
 - Result frames are `<n>.h5` files in `<stem>_data`; `0.h5` is the initial state and is always kept.
 
 ## EDEM file format (HDF5, verified with EDEM 2026 / edempy)
