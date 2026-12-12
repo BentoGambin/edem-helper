@@ -26,7 +26,7 @@ Calculadora para auxiliar na configuração de cinemáticas no EDEM (MCU, MRU, M
 Cria uma cópia de uma análise (`.dem`) com novo nome e pasta de destino (por padrão, a mesma da análise original). Sempre copia os arquivos de entrada (`.dem`, `.dfg`, `.efd`, `.ess`, `.ptf`) e o `0.h5`. Opcionalmente:
 
 - **Substituir materiais**: troca cada material de partícula (bulk) por outro da biblioteca de materiais do EDEM (`Documentos\Altair\EDEM\materialsDB.h5`), levando junto a partícula, a distribuição de tamanho e as interações com os demais materiais; as fábricas passam a criar a nova partícula. Os materiais dos equipamentos são mantidos. Todas as interações necessárias precisam existir na biblioteca.
-- **Copiar resultados** de um intervalo de tempo (ex.: 1 a 5 s). Os frames são renumerados na nova análise. Fica desabilitado ao substituir materiais, pois os frames contêm as partículas do material original.
+- **Copiar resultados** de um intervalo de tempo (ex.: 1 a 5 s), escolhendo início e fim entre os tempos dos frames existentes; com início e fim iguais, copia só esse frame. A opção "pulando N frames" (padrão 0) copia um frame a cada N + 1, sempre mantendo o primeiro e o último do intervalo. A opção "mantendo todos os full saves" também copia todos os frames do intervalo salvos com dados completos (full save), mesmo os que seriam pulados. O formulário mostra o passo de tempo entre frames e a prévia dos tempos que serão copiados. Os frames são renumerados na nova análise. Fica desabilitado ao substituir materiais, pois os frames contêm as partículas do material original.
 
 Requer o `h5py` (ver [Requisitos](#requisitos)).
 

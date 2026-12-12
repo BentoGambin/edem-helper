@@ -25,9 +25,11 @@ root.title("Duplicar análise EDEM")
 lib = h5py.File(LIBRARY, "r")["MaterialDatabase"] if LIBRARY.exists() else None
 lib_bulk = sorted(lib["BulkMaterial"]) if lib else []
 dem_var, name_var, dst_var = StringVar(), StringVar(), StringVar()
-frames_var, t0_var, t1_var = BooleanVar(), StringVar(), StringVar()
+frames_var, t0_var, t1_var, skip_var = BooleanVar(), StringVar(), StringVar(), StringVar(value="0")
+full_var = BooleanVar()
 swaps = {}  # bulk material in the analysis -> StringVar with the replacement
 frames = []  # (time, path) of result frames 1.h5, 2.h5, ...
+full = set()  # paths of the frames EDEM saved with all data ("full timestep")
 
 
 def pick_dem():
@@ -55,14 +57,22 @@ def pick_dem():
         cb.bind("<<ComboboxSelected>>", on_swap)
 
     frames.clear()
+    full.clear()
     n = 1
     while (data / f"{n}.h5").exists():
         with h5py.File(data / f"{n}.h5", "r") as f:
-            frames.append((next(iter(f["TimestepData"].values())).attrs["time"], data / f"{n}.h5"))
+            a = next(iter(f["TimestepData"].values())).attrs
+            frames.append((a["time"].round(3), data / f"{n}.h5"))
+            if a.get("full timestep", 0):
+                full.add(data / f"{n}.h5")
         n += 1
-    t0_var.set(f"{frames[0][0]:.2f}".replace(".", ",") if frames else "")
-    t1_var.set(f"{frames[-1][0]:.2f}".replace(".", ",") if frames else "")
-    on_swap()
+    on_swap()  # first, so the checkbox is off before the times are cleared for an analysis without results
+    times = [f"{t:.3f}".replace(".", ",") for t, _ in frames]
+    t0_cb["values"] = t1_cb["values"] = times
+    skip_cb["values"] = [str(i) for i in range(max(len(frames) - 1, 1))]
+    skip_var.set("0")
+    t0_var.set(times[0] if times else "")
+    t1_var.set(times[-1] if times else "")
 
 
 def on_swap(_=None):
@@ -74,10 +84,26 @@ def on_swap(_=None):
     if swapping:
         avail["text"] = "indisponível ao substituir materiais"
     elif frames:
-        avail["text"] = (f"disponível: {frames[0][0]:.2f} a {frames[-1][0]:.2f} s ({len(frames)} frames)"
-                         .replace(".", ","))
+        steps = sorted({round(b - a, 3) for (a, _), (b, _) in zip(frames, frames[1:])})
+        step = (f", passo {steps[0]:g}" + (f" a {steps[-1]:g}" if len(steps) > 1 else "") + " s") if steps else ""
+        avail["text"] = (f"disponível: {frames[0][0]:.3f} a {frames[-1][0]:.3f} s ({len(frames)} frames{step}, "
+                         f"{len(full)} full saves)").replace(".", ",")
     else:
         avail["text"] = "sem resultados"
+
+
+def on_range(*_):
+    if not frames_var.get():
+        preview["text"] = ""
+        return
+    t0, t1 = float(t0_var.get().replace(",", ".")), float(t1_var.get().replace(",", "."))
+    rng = [f for f in frames if t0 <= f[0] <= t1]
+    kept = rng[:-1][::int(skip_var.get()) + 1] + rng[-1:]  # skip N between kept frames, always keep first and last
+    ts = [f"{t:.3f}" for t, p in rng if (t, p) in kept or full_var.get() and p in full]
+    n = len(ts)
+    if n > 12:
+        ts = ts[:6] + ["…"] + ts[-6:]
+    preview["text"] = (f"{n} frames: " + "; ".join(ts) + " s").replace(".", ",") if n else "Nenhum frame no intervalo."
 
 
 def confirm():
@@ -90,12 +116,10 @@ def confirm():
 
     sel = []
     if frames_var.get():
-        try:
-            t0, t1 = float(t0_var.get().replace(",", ".")), float(t1_var.get().replace(",", "."))
-        except ValueError:
-            messagebox.showerror("Duplicar análise EDEM", "Intervalo de tempo inválido.")
-            return
-        sel = [p for t, p in frames if t0 <= t <= t1]
+        t0, t1 = float(t0_var.get().replace(",", ".")), float(t1_var.get().replace(",", "."))
+        rng = [f for f in frames if t0 <= f[0] <= t1]
+        kept = rng[:-1][::int(skip_var.get()) + 1] + rng[-1:]  # skip N between kept frames, always keep first and last
+        sel = [p for t, p in rng if (t, p) in kept or full_var.get() and p in full]
         if not sel:
             messagebox.showerror("Duplicar análise EDEM", "Nenhum frame no intervalo de tempo informado.")
             return
@@ -238,13 +262,23 @@ fr = ttk.Frame(form)
 fr.grid(row=4, column=0, columnspan=3, sticky="w")
 frames_cb = ttk.Checkbutton(fr, text="Copiar resultados de", variable=frames_var, state="disabled")
 frames_cb.pack(side="left")
-ttk.Entry(fr, textvariable=t0_var, width=8).pack(side="left")
+t0_cb = ttk.Combobox(fr, textvariable=t0_var, width=9, state="readonly")
+t0_cb.pack(side="left")
 ttk.Label(fr, text="até").pack(side="left", padx=5)
-ttk.Entry(fr, textvariable=t1_var, width=8).pack(side="left")
-ttk.Label(fr, text="s").pack(side="left", padx=(5, 15))
+t1_cb = ttk.Combobox(fr, textvariable=t1_var, width=9, state="readonly")
+t1_cb.pack(side="left")
+ttk.Label(fr, text="s, pulando").pack(side="left", padx=5)
+skip_cb = ttk.Combobox(fr, textvariable=skip_var, values=["0"], width=5, state="readonly")
+skip_cb.pack(side="left")
+ttk.Label(fr, text="frames").pack(side="left", padx=5)
+ttk.Checkbutton(fr, text="mantendo todos os full saves", variable=full_var).pack(side="left", padx=(0, 15))
 avail = ttk.Label(fr)
 avail.pack(side="left")
 
+preview = ttk.Label(form, wraplength=600)
+preview.grid(row=5, column=0, columnspan=2, sticky="w")
+for v in (frames_var, t0_var, t1_var, skip_var, full_var):
+    v.trace_add("write", on_range)
 ttk.Button(form, text="Confirmar", command=confirm).grid(row=5, column=2, sticky="e", pady=5)
 log = Text(form, height=12)
 log.grid(row=6, column=0, columnspan=3, sticky="nsew")
