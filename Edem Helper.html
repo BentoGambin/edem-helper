@@ -21,7 +21,8 @@
   input { width: 120px; padding: 4px 6px; font: inherit; text-align: right; }
   select { padding: 4px 6px; font: inherit; }
   .out { border-top: 1px solid #eee; padding-top: 6px; }
-  .out b { font-variant-numeric: tabular-nums; }
+  .out b { font-variant-numeric: tabular-nums; margin-left: auto; }
+  .out button { font: inherit; font-size: 12px; padding: 2px 8px; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -165,12 +166,20 @@ for (const c of calcs) {
     io.querySelectorAll('input').forEach(f => old[f.dataset.k] = f.value);
     mode = modes[select ? select.value : 0];
     io.innerHTML = mode.inputs.map(([k, l]) => `<label>${l}<input type="text" inputmode="decimal" data-k="${k}" value="${old[k] ?? ''}"></label>`).join('')
-      + mode.outputs.map(([l]) => `<div class="out">${l}<b>—</b></div>`).join('');
+      + mode.outputs.map(([l]) => `<div class="out">${l}<b>—</b><button type="button">Copiar</button></div>`).join('');
     update();
   };
   render();
   select?.addEventListener('change', render);
   io.addEventListener('input', update);
+  io.addEventListener('click', e => {
+    const btn = e.target.closest('button');
+    const text = btn?.previousElementSibling.textContent;
+    if (!btn || text === '—') return;
+    navigator.clipboard.writeText(text);
+    btn.textContent = 'Copiado';
+    setTimeout(() => btn.textContent = 'Copiar', 1000);
+  });
   document.getElementById('app').append(sec);
 }
 </script>
