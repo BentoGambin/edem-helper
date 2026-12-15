@@ -64,9 +64,9 @@ const calcs = [
   },
   {
     title: 'Correia × Tambor (RPM para acompanhar a correia)',
-    inputs: [['v', 'Velocidade da correia [m/s]'], ['D', 'Diâmetro externo do tambor [m]']],
-    outputs: [['Velocidade angular [RPM]', v => v.v * 60 / (Math.PI * v.D)],
-              ['Velocidade angular [rad/s]', v => 2 * v.v / v.D]],
+    inputs: [['v', 'Velocidade da correia [m/s]'], ['D', 'Diâmetro externo do tambor [mm]']],
+    outputs: [['Velocidade angular [RPM]', v => v.v * 60000 / (Math.PI * v.D)],
+              ['Velocidade angular [rad/s]', v => 2000 * v.v / v.D]],
     svg: `<svg viewBox="0 0 120 120">
       <circle cx="60" cy="70" r="30" fill="none" stroke="#bbb"/>
       <circle cx="60" cy="70" r="2" fill="#888"/>
