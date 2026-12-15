@@ -92,9 +92,19 @@ const calcs = [
       <path d="M38 52A26 26 0 0 1 60 44" fill="none" stroke="#2a6fdb"/></svg>`,
   },
   {
-    title: 'Elevador de canecas (tempo para percorrer o trecho reto)',
-    inputs: [['L', 'Comprimento do trecho reto da correia [mm]'], ['v', 'Velocidade da correia [m/s]']],
-    outputs: [['Tempo [s]', v => v.L / 1000 / v.v]],
+    title: 'Elevador de canecas',
+    modes: [
+      {
+        name: 'Tempo para percorrer o trecho reto',
+        inputs: [['L', 'Comprimento do trecho reto da correia [mm]'], ['v', 'Velocidade da correia [m/s]']],
+        outputs: [['Tempo [s]', v => v.L / 1000 / v.v]],
+      },
+      {
+        name: 'Passo das canecas no tempo',
+        inputs: [['p', 'Passo das canecas [mm]'], ['v', 'Velocidade da correia [m/s]']],
+        outputs: [['Passo no tempo [s]', v => v.p / 1000 / v.v]],
+      },
+    ],
     svg: `<svg viewBox="0 0 120 120">
       <circle cx="60" cy="18" r="10" fill="none" stroke="#bbb"/>
       <circle cx="60" cy="102" r="10" fill="none" stroke="#bbb"/>
