@@ -51,10 +51,20 @@ const calcs = [
   },
   {
     title: 'Movimento Circular Uniforme (MCU)',
-    inputs: [['th', 'Ângulo desejado [graus]'], ['dt', 'Δt [s]']],
-    outputs: [['Velocidade angular [RPM]', v => v.th / v.dt / 6],
-              ['Velocidade angular [rad/s]', v => v.th / v.dt * Math.PI / 180],
-              ['Velocidade angular [graus/s]', v => v.th / v.dt]],
+    modes: [
+      {
+        name: 'Entrar com o Δt',
+        inputs: [['th', 'Ângulo desejado [graus]'], ['dt', 'Δt [s]']],
+        outputs: [['Velocidade angular [RPM]', v => v.th / v.dt / 6],
+                  ['Velocidade angular [rad/s]', v => v.th / v.dt * Math.PI / 180],
+                  ['Velocidade angular [graus/s]', v => v.th / v.dt]],
+      },
+      {
+        name: 'Entrar com a velocidade',
+        inputs: [['th', 'Ângulo desejado [graus]'], ['w', 'Velocidade angular [RPM]']],
+        outputs: [['Δt [s]', v => v.th / (6 * v.w)]],
+      },
+    ],
     svg: `<svg viewBox="0 0 120 120">
       <circle cx="60" cy="60" r="40" fill="none" stroke="#bbb"/>
       <line x1="60" y1="60" x2="100" y2="60" stroke="#888"/>
