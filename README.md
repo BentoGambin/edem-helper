@@ -19,7 +19,7 @@ Cria atalhos no Menu Iniciar do Windows (pasta "Edem Helper"), cada um com o seu
 
 ## Edem Helper.html
 
-Calculadora para auxiliar na configuração de cinemáticas no EDEM (MCU, MRU, MRUV, MCUV): converte ângulo/distância e intervalo de tempo em velocidades (RPM, rad/s, m/s) e acelerações. Basta abrir `Edem Helper.html` no navegador.
+Calculadora para auxiliar na configuração de cinemáticas no EDEM (MCU, MRU, MRUV, MCUV): converte ângulo/distância e intervalo de tempo em velocidades (RPM, rad/s, m/s) e acelerações. Também calcula o RPM de um tambor para acompanhar a velocidade da correia (m/s) dado o diâmetro externo. Basta abrir `Edem Helper.html` no navegador.
 
 ## Duplicar Análise do EDEM.pyw
 

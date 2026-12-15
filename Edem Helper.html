@@ -63,6 +63,21 @@ const calcs = [
       <text x="60" y="116">ω constante</text></svg>`,
   },
   {
+    title: 'Correia × Tambor (RPM para acompanhar a correia)',
+    inputs: [['v', 'Velocidade da correia [m/s]'], ['D', 'Diâmetro externo do tambor [m]']],
+    outputs: [['Velocidade angular [RPM]', v => v.v * 60 / (Math.PI * v.D)],
+              ['Velocidade angular [rad/s]', v => 2 * v.v / v.D]],
+    svg: `<svg viewBox="0 0 120 120">
+      <circle cx="60" cy="70" r="30" fill="none" stroke="#bbb"/>
+      <circle cx="60" cy="70" r="2" fill="#888"/>
+      <line x1="5" y1="40" x2="115" y2="40" stroke="#888" stroke-width="2"/>
+      <line x1="60" y1="70" x2="60" y2="40" stroke="#888" stroke-dasharray="3"/>
+      <text x="64" y="60">D/2</text>
+      <line x1="70" y1="28" x2="108" y2="28" stroke="#d33" marker-end="url(#arr)"/>
+      <text x="90" y="20">v</text>
+      <path d="M38 52A26 26 0 0 1 60 44" fill="none" stroke="#2a6fdb"/></svg>`,
+  },
+  {
     title: 'Movimento Retilíneo Uniformemente Variado (MRUV)',
     modes: [
       {
