@@ -78,6 +78,20 @@ const calcs = [
       <path d="M38 52A26 26 0 0 1 60 44" fill="none" stroke="#2a6fdb"/></svg>`,
   },
   {
+    title: 'Elevador de canecas (tempo para percorrer o trecho reto)',
+    inputs: [['L', 'Comprimento do trecho reto da correia [mm]'], ['v', 'Velocidade da correia [m/s]']],
+    outputs: [['Tempo [s]', v => v.L / 1000 / v.v]],
+    svg: `<svg viewBox="0 0 120 120">
+      <circle cx="60" cy="18" r="10" fill="none" stroke="#bbb"/>
+      <circle cx="60" cy="102" r="10" fill="none" stroke="#bbb"/>
+      <line x1="50" y1="18" x2="50" y2="102" stroke="#888" stroke-width="2"/>
+      <line x1="70" y1="18" x2="70" y2="102" stroke="#888" stroke-width="2"/>
+      <line x1="85" y1="85" x2="85" y2="35" stroke="#d33" marker-end="url(#arr)"/>
+      <text x="91" y="64">v</text>
+      <path d="M32 18H38V102H32" fill="none" stroke="#2a6fdb"/>
+      <text x="14" y="64">L</text></svg>`,
+  },
+  {
     title: 'Movimento Retilíneo Uniformemente Variado (MRUV)',
     modes: [
       {
