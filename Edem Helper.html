@@ -22,7 +22,10 @@
   select { padding: 4px 6px; font: inherit; }
   .out { border-top: 1px solid #eee; padding-top: 6px; }
   .out b { font-variant-numeric: tabular-nums; margin-left: auto; }
-  .out button { font: inherit; font-size: 12px; padding: 2px 8px; cursor: pointer; }
+  .out button { display: flex; padding: 4px; cursor: pointer; background: none; border: 1px solid #ccc; border-radius: 4px; color: #555; }
+  .out button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; }
+  .out button .ok, .out button.ok .cp { display: none; }
+  .out button.ok .ok { display: block; }
 </style>
 </head>
 <body>
@@ -166,7 +169,7 @@ for (const c of calcs) {
     io.querySelectorAll('input').forEach(f => old[f.dataset.k] = f.value);
     mode = modes[select ? select.value : 0];
     io.innerHTML = mode.inputs.map(([k, l]) => `<label>${l}<input type="text" inputmode="decimal" data-k="${k}" value="${old[k] ?? ''}"></label>`).join('')
-      + mode.outputs.map(([l]) => `<div class="out">${l}<b>—</b><button type="button">Copiar</button></div>`).join('');
+      + mode.outputs.map(([l]) => `<div class="out">${l}<b>—</b><button type="button" title="Copiar"><svg viewBox="0 0 24 24"><g class="cp"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></g><path class="ok" d="M5 13l4 4L19 7"/></svg></button></div>`).join('');
     update();
   };
   render();
@@ -177,8 +180,8 @@ for (const c of calcs) {
     const text = btn?.previousElementSibling.textContent;
     if (!btn || text === '—') return;
     navigator.clipboard.writeText(text);
-    btn.textContent = 'Copiado';
-    setTimeout(() => btn.textContent = 'Copiar', 1000);
+    btn.classList.add('ok');
+    setTimeout(() => btn.classList.remove('ok'), 1000);
   });
   document.getElementById('app').append(sec);
 }
