@@ -143,7 +143,7 @@ for (const c of calcs) {
     const results = io.querySelectorAll('.out b');
     mode.outputs.forEach(([, fn], i) => {
       const r = fn(v);
-      results[i].textContent = v.dt > 0 && Number.isFinite(r) ? r.toFixed(4).replace('.', ',') : '—';
+      results[i].textContent = (!('dt' in v) || v.dt > 0) && Number.isFinite(r) ? r.toFixed(4).replace('.', ',') : '—';
     });
   };
   const render = () => {
