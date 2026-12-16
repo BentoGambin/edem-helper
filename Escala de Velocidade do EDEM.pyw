@@ -21,6 +21,8 @@ TEMPLATES = {
     "Arco-Íris, 5 cores": [(0, 0, 255), (0, 255, 255), (0, 255, 0), (255, 255, 0), (255, 0, 0)],
     "Arco-Íris com preto, 7 cores": [(0, 0, 255), (0, 255, 255), (0, 255, 0), (255, 255, 0), (255, 0, 0), (128, 0, 0), (0, 0, 0)],
 }
+# Legend start point (lower-left corner of the bar, fractions of the viewport; EDEM's default is bottom left).
+POSITIONS = {"Top Left": (0.05, 0.35), "Top Right": (0.843119, 0.35), "Bottom Left": (0.05, 0.1)}
 
 ctypes.windll.shcore.SetProcessDpiAwareness(1)
 ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("EdemHelper.EscalaVelocidade")  # own taskbar icon
@@ -31,6 +33,7 @@ root.resizable(False, False)
 
 path = StringVar()
 template = StringVar(value=next(iter(TEMPLATES)))
+position = StringVar(value=next(iter(POSITIONS)))
 use_max = BooleanVar(value=True)
 info = StringVar(value="Selecione um projeto .dem.")
 scan = {"max": None}  # replaced on every project selection; the scan thread fills "max" (or "error") when done
@@ -121,6 +124,11 @@ def apply():
         edits = {f"{pre}CHART:LEVELS=INT:": str(len(colors))}
         for slot, (r, g, b) in zip(SLOTS[len(colors)], colors):
             edits[f"{pre}RANGE:{slot}:COLOUR=3D VECTOR:"] = f"({r}, {g}, {b})"
+        x, y = POSITIONS[position.get()]
+        edits.update({f"{pre}CHART:ENABLED=BOOLEAN:": "TRUE", f"{pre}CHART:NUMBER FORMAT:COUNT=UNSIGNED INT:": "2",
+                      f"{pre}CHART:NUMBER FORMAT:USE DECIMAL=BOOLEAN:": "TRUE", f"{pre}CHART:ALIGNMENT=INT:": "1",
+                      f"{pre}CHART:WIDTH=DOUBLE:": "0.03", f"{pre}CHART:HEIGHT=DOUBLE:": "0.5", f"{pre}CHART:INTERVALS=UNSIGNED INT:": "5",
+                      f"{pre}CHART:START POINT=3D POINT:": f"({x}, {y}, 0)"})
         if use_max.get():
             edits.update({f"{pre}RANGE:MAX:AUTO=BOOLEAN:": "FALSE", f"{pre}RANGE:MAX:VALUE=DOUBLE:": str(top),
                           f"{pre}RANGE:MIN:AUTO=BOOLEAN:": "FALSE", f"{pre}RANGE:MIN:VALUE=DOUBLE:": "0"})
@@ -145,11 +153,13 @@ ttk.Label(frm, text="Modelo de escala:").grid(row=3, column=0, sticky="w")
 box = ttk.Combobox(frm, textvariable=template, values=list(TEMPLATES), state="readonly")
 box.grid(row=4, column=0, columnspan=2, sticky="ew")
 box.bind("<<ComboboxSelected>>", draw_preview)
-ttk.Checkbutton(frm, text="Máximo da escala = velocidade máxima do modelo (arredondada)", variable=use_max, command=draw_preview).grid(row=5, column=0, columnspan=2, sticky="w", pady=10)
+ttk.Label(frm, text="Posição da legenda:").grid(row=5, column=0, sticky="w", pady=(10, 0))
+ttk.Combobox(frm, textvariable=position, values=list(POSITIONS), state="readonly").grid(row=6, column=0, columnspan=2, sticky="ew")
+ttk.Checkbutton(frm, text="Máximo da escala = velocidade máxima do modelo (arredondada, até 10 m/s)", variable=use_max, command=draw_preview).grid(row=7, column=0, columnspan=2, sticky="w", pady=10)
 cv = Canvas(frm, width=W + 20, height=90, highlightthickness=0)
-cv.grid(row=6, column=0, columnspan=2)
+cv.grid(row=8, column=0, columnspan=2)
 apply_btn = ttk.Button(frm, text="Aplicar", command=apply, state="disabled")
-apply_btn.grid(row=7, column=0, columnspan=2, pady=(10, 0))
+apply_btn.grid(row=9, column=0, columnspan=2, pady=(10, 0))
 frm.columnconfigure(0, weight=1)
 draw_preview()
 root.mainloop()
