@@ -5,7 +5,7 @@ Ferramentas para auxiliar no uso do EDEM.
 ## Requisitos
 
 - Os scripts `.pyw` precisam do [Python 3](https://www.python.org/downloads/) para Windows (o instalador oficial já inclui o tkinter). Basta dar dois cliques no arquivo.
-- O `Duplicar Análise do EDEM.pyw`, e o `Limpar Resultados do EDEM.pyw` quando mantém frames dos resultados, precisam também do `h5py` (o `numpy` é instalado junto):
+- O `Duplicar Análise do EDEM.pyw`, o `Escala de Velocidade do EDEM.pyw`, e o `Limpar Resultados do EDEM.pyw` quando mantém frames dos resultados, precisam também do `h5py` (o `numpy` é instalado junto):
 
   ```
   pip install h5py
@@ -33,3 +33,11 @@ Requer o `h5py` (ver [Requisitos](#requisitos)).
 ## Limpar Resultados do EDEM.pyw
 
 Apaga os resultados de todos os projetos (`.dem`) da pasta selecionada e subpastas, mantendo apenas o `0.h5` e, opcionalmente, os últimos N frames em cada pasta `<projeto>_data` (renumerados como 1 a N). Pede confirmação antes de apagar; os arquivos não vão para a lixeira.
+
+## Escala de Velocidade do EDEM.pyw
+
+Aplica um modelo de escala de cores da velocidade das partículas (Velocity, no EDEM Analyst) a um projeto `.dem`: escolha o projeto, o modelo na lista (com pré-visualização da escala) e clique em **Aplicar**. As cores são gravadas no `.dfg` do projeto, que é copiado antes para `.dfg.bak`. O projeto precisa já ter uma escala de Velocity salva no Analyst, e deve estar fechado no EDEM ao aplicar.
+
+Opção (ligada por padrão): define o máximo da escala como a velocidade máxima do modelo arredondada para inteiro (mínimo 0), lida de todos os frames `<projeto>_data`. Desligada, só as cores são trocadas.
+
+Requer o `h5py` (ver [Requisitos](#requisitos)).
