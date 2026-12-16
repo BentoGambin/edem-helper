@@ -43,7 +43,7 @@ def fmt(v):
 def draw_preview(*_):
     colors = TEMPLATES[template.get()]
     n = len(colors)
-    top = scan["max"] if use_max.get() and scan.get("max") else None
+    top = scan.get("top") if use_max.get() else None
     cv.delete("all")
     for x in range(W):
         t = x / (W - 1) * (n - 1)
@@ -61,7 +61,7 @@ def poll(state):
     if state is not scan:
         return
     if "done" in state:
-        info.set(state["error"] if "error" in state else f"Velocidade máxima do modelo: {fmt(round(state['max'], 2))} m/s (escala até {int(state['max'] + 0.5)}).")
+        info.set(state["error"] if "error" in state else f"Velocidade máxima do modelo: {fmt(round(state['max'], 2))} m/s (escala até {state['top']}).")
         apply_btn.state(["!disabled"])
         draw_preview()
     else:
@@ -79,6 +79,7 @@ def run_scan(state, data):
                         if len(v):
                             top = max(top, float(np.linalg.norm(v, axis=1).max()))
         state["max"] = top
+        state["top"] = min(int(top + 0.5), 10)  # scale max is capped at 10 m/s
     except Exception as e:
         state["error"] = f"Erro ao ler os resultados: {e}"
     state["done"] = True
@@ -111,7 +112,7 @@ def apply():
         messagebox.showerror("Escala de velocidade do EDEM", "O projeto não tem uma escala de Velocity no .dfg.\nAbra-o no EDEM Analyst, mostre a velocidade das partículas e salve.")
         return
     colors = TEMPLATES[template.get()]
-    top = int(scan["max"] + 0.5) if use_max.get() else 0
+    top = scan["top"] if use_max.get() else 0
     if use_max.get() and not top:
         messagebox.showerror("Escala de velocidade do EDEM", "Os resultados não têm partículas em movimento: a velocidade máxima é 0.\nDesmarque a opção para aplicar só as cores.")
         return

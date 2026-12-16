@@ -38,6 +38,6 @@ Apaga os resultados de todos os projetos (`.dem`) da pasta selecionada e subpast
 
 Aplica um modelo de escala de cores da velocidade das partículas (Velocity, no EDEM Analyst) a um projeto `.dem`: escolha o projeto, o modelo na lista (com pré-visualização da escala) e clique em **Aplicar**. As cores são gravadas no `.dfg` do projeto, que é copiado antes para `.dfg.bak`. O projeto precisa já ter uma escala de Velocity salva no Analyst, e deve estar fechado no EDEM ao aplicar.
 
-Opção (ligada por padrão): define o máximo da escala como a velocidade máxima do modelo arredondada para inteiro (mínimo 0), lida de todos os frames `<projeto>_data`. Desligada, só as cores são trocadas.
+Opção (ligada por padrão): define o máximo da escala como a velocidade máxima do modelo arredondada para inteiro, limitada a 10 m/s (mínimo 0), lida de todos os frames `<projeto>_data`. Desligada, só as cores são trocadas.
 
 Requer o `h5py` (ver [Requisitos](#requisitos)).
