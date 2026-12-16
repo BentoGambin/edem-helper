@@ -40,6 +40,8 @@ Aplica um modelo de escala de cores da velocidade das partículas (Velocity, no 
 
 A legenda é sempre ativada ("Show Legend") com 2 casas decimais, ponto flutuante decimal, alinhamento vertical, largura 0,03 e altura 0,5, na posição escolhida (Top Left, Top Right ou Bottom Left).
 
+Se o projeto não tem nenhum texto na vista do Analyst, adiciona no canto superior esquerdo o texto `<material> - <vazão> T/h - <nome do projeto sem material e vazão>` (ex.: `Açúcar D10 - 1000 T/h - COM REDUCAO`). Material e vazão vêm do `0.h5`: a vazão é a soma das fábricas ativas de geração por massa. Textos já existentes não são alterados.
+
 Opção (ligada por padrão): define o máximo da escala como a velocidade máxima do modelo arredondada para inteiro, limitada a 10 m/s (mínimo 0), lida de todos os frames `<projeto>_data`. Desligada, só as cores são trocadas.
 
 Requer o `h5py` (ver [Requisitos](#requisitos)).

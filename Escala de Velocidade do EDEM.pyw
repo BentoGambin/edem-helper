@@ -3,6 +3,7 @@ import ctypes
 import re
 import shutil
 import threading
+import unicodedata
 from pathlib import Path
 from tkinter import BooleanVar, Canvas, PhotoImage, StringVar, Tk, filedialog, messagebox, ttk
 
@@ -137,6 +138,26 @@ def apply():
             if n != 1:
                 messagebox.showerror("Escala de velocidade do EDEM", f"Chave não encontrada no .dfg:\n{key}")
                 return
+    if "\nANALYST:USER TEXT:" not in text:
+        # No text element in the Analyst view: add "<material> - <throughput> T/h - <project name without them>" at the top left.
+        with h5py.File(dem.parent / f"{dem.stem}_data" / "0.h5", "r") as f:
+            setup = f["CreatorData/0"]
+            mats = sorted({t.attrs["material name"].decode() for t in setup["ParticleTypes"].values()})
+            rate = sum(fa.attrs["creation rate"] for g in setup["GeometryGroups"].values() for fa in g["Factories"].values()
+                       if fa.attrs["enabled"] and fa.attrs["is mass generation"])  # kg/s
+        rest = dem.stem
+        for m in mats:
+            ascii_name = unicodedata.normalize("NFKD", m).encode("ascii", "ignore").decode()
+            cut = re.sub(re.escape(ascii_name), "", rest, flags=re.I)
+            rest = cut if cut != rest else re.sub(re.escape(ascii_name.split()[0]), "", rest, flags=re.I)  # e.g. "Acucar D10" -> "ACUCAR"
+        rest = re.sub(r"\d+(?:[.,]\d+)?\s*t\s*/?\s*p?h\b", "", rest, flags=re.I)
+        rest = re.sub(r"(\s*-\s*){2,}", " - ", rest).strip(" -")
+        label = " - ".join(x for x in (" / ".join(mats), f"{fmt(round(rate * 3.6, 1))} T/h" if rate else "", rest) if x)
+        block = ("ANALYST:USER TEXT:00001:COLOUR=QT COLOUR:R:0 G:0 B:0\r\n"
+                 "ANALYST:USER TEXT:00001:POSITION=3D POINT:(0.05, 0.94, 0)\r\n"
+                 f"ANALYST:USER TEXT:00001:TEXT=QT STRING:{label}\r\n")
+        at = text.find("ANALYST:VIDEO CONFIG:")
+        text = text[:at] + block + text[at:] if at >= 0 else text.rstrip("\r\n") + "\r\n" + block
     shutil.copy2(dfg, dfg.with_suffix(".dfg.bak"))
     dfg.write_text(text, encoding="utf-8", newline="")
     messagebox.showinfo("Escala de velocidade do EDEM", f"Escala aplicada em:\n{dfg.name}\n\nBackup: {dfg.name}.bak\nSe o projeto estiver aberto no EDEM, feche e abra de novo.")
