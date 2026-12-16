@@ -16,13 +16,10 @@ except ImportError:
 ICON = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAx0lEQVR42u3QLQ+CYBhG4TebyWYymWwmk8lmMplsJpPJZjKZbCZbHg/zjf4Cd252Nja+xpWSc84592MRqaCSamqoo55GmmihlXY6KN70oo2eNNODBrpTSzeq6EoXju9Zla+0+c4hPznnN235zecX4qCdVlpoopF66qihmkoqzh9JIYAAAggggAACCCCAAAIIIIAAAggggAACCCCAAAIIIIAAAggggAACCCCAAAIIIIAAAggggAACCCCAAAIIIIAAAjjnnPv7fQAIgjS3x6O7XAAAAABJRU5ErkJggg=="
 
 # Color slots used by EDEM's Velocity scale, by number of levels (LEVELS in the .dfg).
-SLOTS = {5: ["MIN", "LOW1", "MID", "HIGH1", "MAX"], 3: ["MIN", "MID", "MAX"]}
+SLOTS = {5: ["MIN", "LOW1", "MID", "HIGH1", "MAX"], 7: ["MIN", "LOW2", "LOW1", "MID", "HIGH1", "HIGH2", "MAX"]}
 TEMPLATES = {
-    "Azul, ciano, verde, amarelo, vermelho": [(0, 0, 255), (0, 255, 255), (0, 255, 0), (255, 255, 0), (255, 0, 0)],
-    "Vermelho, amarelo, verde, ciano, azul (invertida)": [(255, 0, 0), (255, 255, 0), (0, 255, 0), (0, 255, 255), (0, 0, 255)],
-    "Azul, verde, vermelho (3 níveis)": [(0, 0, 255), (0, 255, 0), (255, 0, 0)],
-    "Azul, amarelo, vermelho (3 níveis)": [(0, 0, 255), (255, 255, 0), (255, 0, 0)],
-    "Roxo, azul, verde-água, verde, amarelo (viridis)": [(68, 1, 84), (59, 82, 139), (33, 145, 140), (94, 201, 98), (253, 231, 37)],
+    "Arco-Íris, 5 cores": [(0, 0, 255), (0, 255, 255), (0, 255, 0), (255, 255, 0), (255, 0, 0)],
+    "Arco-Íris com preto, 7 cores": [(0, 0, 255), (0, 255, 255), (0, 255, 0), (255, 255, 0), (255, 0, 0), (128, 0, 0), (0, 0, 0)],
 }
 
 ctypes.windll.shcore.SetProcessDpiAwareness(1)
