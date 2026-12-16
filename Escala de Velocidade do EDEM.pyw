@@ -50,11 +50,11 @@ def draw_preview(*_):
         i = min(int(t), n - 2)
         c = [round(colors[i][k] + (colors[i + 1][k] - colors[i][k]) * (t - i)) for k in range(3)]
         cv.create_line(x + 10, 10, x + 10, 50, fill="#%02x%02x%02x" % tuple(c))
-    for i in range(n):
-        x = 10 + round(i / (n - 1) * (W - 1))
+    for i in range(6):  # EDEM's legend has 5 intervals
+        x = 10 + round(i / 5 * (W - 1))
         cv.create_line(x, 50, x, 56)
         if top:
-            cv.create_text(x, 68, text=fmt(round(i / (n - 1) * top, 2)), anchor="n")
+            cv.create_text(x, 58, text=fmt(round(i / 5 * top, 1)), anchor="n")
 
 
 def poll(state):
