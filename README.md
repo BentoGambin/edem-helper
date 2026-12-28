@@ -36,11 +36,13 @@ Apaga os resultados de todos os projetos (`.dem`) da pasta selecionada e subpast
 
 ## Escala de Velocidade do EDEM.pyw
 
-Aplica um modelo de escala de cores da velocidade das partículas (Velocity, no EDEM Analyst) a um projeto `.dem`: escolha o projeto, o modelo na lista (com pré-visualização da escala) e clique em **Aplicar**. As cores são gravadas no `.dfg` do projeto, que é copiado antes para `.dfg.bak`. O projeto precisa já ter uma escala de Velocity salva no Analyst, e deve estar fechado no EDEM ao aplicar.
+Aplica um modelo de escala de cores da velocidade das partículas (Velocity, no EDEM Analyst) a um projeto `.dem`: escolha o projeto (**Procurar...**, ou **Projeto aberto no EDEM** para listar os projetos abertos no EDEM, com os projetos abertos no simulador marcados `(RODANDO)`, em cinza e não selecionáveis), o modelo na lista (com pré-visualização da escala) e clique em **Aplicar**. As cores são gravadas no `.dfg` do projeto, que é copiado antes para `.dfg.bak`. Se o projeto ainda não tiver uma escala de Velocity, ela é criada no elemento All Particles. Se ele estiver aberto no EDEM Analyst, a escala é recarregada lá automaticamente (File > Import Config e depois **Apply All** no painel de partículas, acionados pela ferramenta), sem janela de confirmação; em outro caso, feche e abra o projeto de novo.
 
 A legenda é sempre ativada ("Show Legend") com 2 casas decimais, ponto flutuante decimal, alinhamento vertical, largura 0,03 e altura 0,5, na posição escolhida (Top Left, Top Right ou Bottom Left).
 
-Se o projeto não tem nenhum texto na vista do Analyst, adiciona no canto superior esquerdo o texto `<material> - <vazão> T/h - <nome do projeto sem material e vazão>` (ex.: `Açúcar D10 - 1000 T/h - COM REDUCAO`). Material e vazão vêm do `0.h5`: a vazão é a soma das fábricas ativas de geração por massa. Textos já existentes não são alterados.
+Com a opção **Adicionar texto** marcada (o texto aparece na janela como pré-visualização), se o projeto não tem nenhum texto na vista do Analyst, adiciona no canto superior esquerdo o texto `<material> - <vazão> T/h - <nome do projeto sem material e vazão>` (ex.: `Açúcar D10 - 1000 T/h - COM REDUCAO`). Material e vazão vêm do `0.h5`: a vazão é a soma das fábricas ativas de geração por massa. Textos já existentes não são alterados.
+
+**Salvar legenda aberta como modelo** (ativo quando o projeto foi escolhido em **Projeto aberto no EDEM**): lê a legenda de Velocity atual do EDEM Analyst (File > Export Config, acionado pela ferramenta, então vale também o que ainda não foi salvo) e a adiciona à lista de modelos, pedindo um nome, e seleciona também a posição da legenda se ela for uma das posições da lista. Se as cores já existirem em algum modelo, avisa e não adiciona. Há suporte a legendas de 5 ou 7 cores. Os modelos novos ficam em `%LOCALAPPDATA%\Edem Helper\velocity_templates.json`.
 
 Opção (ligada por padrão): define o máximo da escala como a velocidade máxima do modelo arredondada para inteiro, limitada a 10 m/s (mínimo 0), lida de todos os frames `<projeto>_data`. Desligada, só as cores são trocadas.
 
