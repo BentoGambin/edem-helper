@@ -5,7 +5,7 @@ Ferramentas para auxiliar no uso do EDEM.
 ## Requisitos
 
 - Os scripts `.pyw` precisam do [Python 3](https://www.python.org/downloads/) para Windows (o instalador oficial já inclui o tkinter). Basta dar dois cliques no arquivo.
-- O `Duplicar Análise do EDEM.pyw`, o `Escala de Velocidade do EDEM.pyw`, e o `Limpar Resultados do EDEM.pyw` quando mantém frames dos resultados, precisam também do `h5py` (o `numpy` é instalado junto):
+- O `Duplicar Análise do EDEM.pyw`, o `Escala de Velocidade do EDEM.pyw`, o `Prévia HTML do EDEM.pyw`, e o `Limpar Resultados do EDEM.pyw` quando mantém frames dos resultados, precisam também do `h5py` (o `numpy` é instalado junto):
 
   ```
   pip install h5py
@@ -45,5 +45,15 @@ Com a opção **Adicionar texto** marcada (o texto aparece na janela como pré-v
 **Salvar legenda aberta como modelo** (ativo quando o projeto foi escolhido em **Projeto aberto no EDEM**): lê a legenda de Velocity atual do EDEM Analyst (File > Export Config, acionado pela ferramenta, então vale também o que ainda não foi salvo) e a adiciona à lista de modelos, pedindo um nome, e seleciona também a posição da legenda se ela for uma das posições da lista. Se as cores já existirem em algum modelo, avisa e não adiciona. Há suporte a legendas de 5 ou 7 cores. Os modelos novos ficam em `%LOCALAPPDATA%\Edem Helper\velocity_templates.json`.
 
 Opção (ligada por padrão): define o máximo da escala como a velocidade máxima do modelo arredondada para inteiro, limitada a 10 m/s (mínimo 0), lida de todos os frames `<projeto>_data`. Desligada, só as cores são trocadas.
+
+Requer o `h5py` (ver [Requisitos](#requisitos)).
+
+## Prévia HTML do EDEM.pyw
+
+Exporta o último frame dos resultados de um projeto como uma página HTML 3D, que abre em qualquer navegador sem o EDEM. Escolha o `.dem` e onde salvar; a página é aberta ao terminar.
+
+Mostra as partículas coloridas pela velocidade (máximo da escala igual à maior velocidade do frame arredondada, limitada a 10 m/s) e os equipamentos semitransparentes, na posição do frame. Arrastar gira, botão direito (ou Shift) move, a roda aproxima; o ViewCube no canto escolhe as vistas. **Aparência dos equipamentos** ajusta a opacidade e a cor deles. Aceita SpaceMouse 3Dconnexion. A página também abre dentro do Teams, onde as notas não podem ser salvas. Um clique com o botão direito num equipamento abre **Adicionar nota** (Ctrl+Enter confirma; clique na nota para editar; texto vazio apaga). **Salvar notas** grava a página com as notas: na primeira vez, escolha o próprio arquivo para sobrescrever (no Firefox, baixa uma cópia).
+
+Cada partícula é desenhada como uma única esfera (partículas com várias esferas aparecem simplificadas). As partículas são gravadas ordenadas e comprimidas (825 mil partículas ≈ 5 MB); o navegador precisa ter `DecompressionStream` (Edge, Chrome ou Firefox atuais).
 
 Requer o `h5py` (ver [Requisitos](#requisitos)).

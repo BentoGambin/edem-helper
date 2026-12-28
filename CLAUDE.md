@@ -7,10 +7,12 @@ Small standalone tools for working with EDEM (DEM simulation software). No build
 - `Criar Atalhos.pyw` — creates Start Menu shortcuts (`%APPDATA%\...\Start Menu\Programs\Edem Helper`) for every `.pyw` that has an `ICON` (target: `pythonw.exe` next to `sys.executable`) and for the calculator; icons are written as PNG-in-ICO to `%LOCALAPPDATA%\Edem Helper`, the calculator's drawn from its SVG favicon. Shortcuts via PowerShell `WScript.Shell`. A new tool gets a shortcut automatically if it has an `ICON`.
 - `Limpar Resultados do EDEM.pyw` — deletes results in each `<project>_data` folder, keeping `0.h5` + optional last N frames. Deletion is permanent (no recycle bin): treat changes here with care.
 
+- `Prévia HTML do EDEM.pyw` — exports the last result frame as a self-contained WebGL2 HTML viewer (particles as point spheres colored by speed; geometry = `CreatorData` `coords`/`triangle nodes` moved by the frame's `global transform`). The template contains a verbatim copy of the `viewcube` skill's `viewcube.js`: change it in the skill and paste again.
+
 ## Conventions
 
 - All user-facing text (UI, dialogs, log messages, README) is in Portuguese (pt-BR). Numbers in the HTML are shown with a decimal comma and accept `,` or `.` as input.
-- Python scripts are `.pyw` (no console window) and use only the standard library, so users can double-click them on Windows with plain Python installed. Exceptions: `Duplicar Análise do EDEM.pyw` needs `h5py`, and `Limpar` imports it only when keeping N > 0 frames (both show an install hint if missing). The frame renumbering/CreatorData relinking code is intentionally duplicated in both scripts.
+- Python scripts are `.pyw` (no console window) and use only the standard library, so users can double-click them on Windows with plain Python installed. Exceptions: `Duplicar Análise do EDEM.pyw`, `Escala de Velocidade` and `Prévia HTML` need `h5py`, and `Limpar` imports it only when keeping N > 0 frames (both show an install hint if missing). The frame renumbering/CreatorData relinking code is intentionally duplicated in both scripts.
 - Scripts start with DPI awareness via `ctypes`, their own AppUserModelID (`EdemHelper.<Tool>`, so the taskbar shows the tool's icon instead of Python's) and a Tk root with a base64 `ICON` (also used for the Start Menu shortcut). `Limpar` is a dialog chain (folder picker, `askinteger`, then progress bar + `Text` log over `rglob("*.dem")`); `Duplicar Análise` is a single form window. Follow these for new tools.
 - Result frames are `<n>.h5` files in `<stem>_data`; `0.h5` is the initial state and is always kept.
 
