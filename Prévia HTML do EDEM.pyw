@@ -1,4 +1,4 @@
-"""Export the last result frame of an EDEM project as a self-contained 3D HTML viewer."""
+"""Export the result frames of an EDEM project as a self-contained 3D HTML viewer with playback."""
 import base64
 import ctypes
 import gzip
@@ -9,7 +9,7 @@ import os
 import re
 import winreg
 from pathlib import Path
-from tkinter import PhotoImage, Tk, filedialog, messagebox
+from tkinter import PhotoImage, Tk, Toplevel, filedialog, messagebox, ttk
 
 TITLE = "Prévia HTML do EDEM"
 ICON = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABFElEQVR42u2bWw7DIAwEc/+T9RDchYr8BKFA7VR9ZHes+LuZEaYrRLaNoqhfV90fQ+hZW8PLS4jAS0tAgLOADDwSGAEEiAoohgJ26LFdNsNT+IsyNOGL8EpAgLOAT8AjgRFAgOZfoeYpUTle+BV8JCLf4wC1Ac26Aw2tjgH6/1fFCn6QoDcaEfhOgt7miABnARn4KPjtIjIjgABzAdY54FFrJglqROQGPesTUK2IvIIfJciNRgS+lyC3OSLAWUAGvrVkRGYEEGAuwDsHdGAReI2IvPqNE1CtiBwZMdnRyOwzkpsjApwFJJOmZkRmBBBgLsA+BySSYPawNHmfICrhCx9k1Xr5uDx5oyR69YZP8iiKot6sJ4AdusmdmSh7AAAAAElFTkSuQmCC"
@@ -32,9 +32,11 @@ summary{cursor:pointer}
 #bar{width:16px;height:220px;background:linear-gradient(to top,#00f,#0ff,#0f0,#ff0,#f00)}
 #ticks{display:flex;flex-direction:column;justify-content:space-between}
 .viewcube{top:0;right:0}
-#save{display:inline-flex;align-items:center;gap:6px;margin:4px 0;padding:6px 14px;border:0;border-radius:999px;cursor:pointer;color:#fff;font:600 13px "Segoe UI",sans-serif;background:linear-gradient(135deg,#3b82f6,#1d4ed8);box-shadow:0 2px 6px #1d4ed855;transition:transform .15s,box-shadow .15s,filter .15s}
-#save:hover{filter:brightness(1.1);transform:translateY(-1px);box-shadow:0 4px 12px #1d4ed866}
-#save:active{transform:translateY(1px);box-shadow:0 1px 3px #1d4ed855}
+#save,#play,#noteOk,#noteCancel,#rate{display:inline-flex;align-items:center;justify-content:center;gap:6px;margin:4px 0;padding:6px 14px;border:0;border-radius:999px;cursor:pointer;color:#fff;font:600 13px "Segoe UI",sans-serif;background:linear-gradient(135deg,#8b929e,#525a66);box-shadow:0 2px 6px #4b556355;transition:transform .15s,box-shadow .15s,filter .15s}
+#save:hover,#play:hover,#noteOk:hover,#noteCancel:hover,#rate:hover{filter:brightness(1.1);transform:translateY(-1px);box-shadow:0 4px 12px #4b556366}
+#save:active,#play:active,#noteOk:active,#noteCancel:active,#rate:active{transform:translateY(1px);box-shadow:0 1px 3px #4b556355}
+#play{min-width:10em}
+#rate option{color:#222;background:#fff;font-weight:400}
 #hint{position:absolute;right:12px;bottom:10px;font-size:11px;color:#6f7683;text-shadow:0 0 3px #f4f5f7,0 0 3px #f4f5f7,0 0 3px #f4f5f7;text-align:right;pointer-events:none}
 .note{position:absolute;transform:translate(10px,-50%);background:#fff8c4;border:1px solid #333;border-radius:3px;padding:2px 6px;color:#000;font:12px monospace;white-space:pre;cursor:pointer}
 .note::before{content:'';position:absolute;left:-13px;top:50%;width:6px;height:6px;margin-top:-3px;border-radius:50%;background:#333}
@@ -44,15 +46,20 @@ summary{cursor:pointer}
 #menu button:hover{background:#e1e6ef}
 #noteEditor{top:30%;left:50%;transform:translateX(-50%);padding:8px}
 #noteEditor textarea{display:block;width:20em;margin-bottom:6px;font:inherit}
+#player{position:absolute;left:50%;bottom:50px;transform:translateX(-50%);display:flex;gap:8px;align-items:center;background:#fffc;border:1px solid #ccd;border-radius:6px;padding:6px 10px;white-space:nowrap}
+#slider{width:35vw}
+#clock{min-width:5em;text-align:right}
 </style></head><body>
 <canvas></canvas>
-<div id="info"><b>__TITLE__</b><br>__SUBTITLE__<br><label><input type="checkbox" id="mesh" checked> Equipamentos</label>
+<div id="info"><b>__TITLE__</b><br><span id="subtitle"></span><br><label><input type="checkbox" id="mesh" checked> Equipamentos</label>
 <details><summary>Materiais dos equipamentos (cor e opacidade)</summary><div id="groups"></div></details>
 <details><summary>Material das partículas</summary>__MATERIAL__</details>
 <button id="save" title="Na primeira vez, selecione este mesmo arquivo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM7 3v6h8V3M7 21v-7h10v7"/></svg>Salvar notas</button>
 </div>
 <div id="hint">Arrastar: girar · Roda: zoom · Botão direito: arrastar move, clicar no equipamento anota<br>Clique numa nota para editar (vazio apaga)</div>
 <div id="legend"><div>Velocidade (m/s)<div style="display:flex;gap:8px;margin-top:6px"><div id="bar"></div><div id="ticks"></div></div></div></div>
+<div id="player"><button id="play">▶ Reproduzir</button><input type="range" id="slider" min="0" step="1"><span id="clock"></span>
+<select id="rate" title="Velocidade da reprodução"><option value="0.1">0,1×</option><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="1" selected>1×</option></select></div>
 <div id="menu" hidden><button id="noteAdd">Adicionar nota</button></div>
 <div id="noteEditor" hidden><textarea rows="3" placeholder="Texto da nota (vazio apaga)"></textarea><button id="noteOk">OK</button> <button id="noteCancel">Cancelar</button></div>
 <script type="application/json" id="notes">[]</script>
@@ -369,33 +376,93 @@ function buffer(target, data) {
   gl.bindBuffer(target, gl.createBuffer());
   gl.bufferData(target, data, gl.STATIC_DRAW);
 }
-const particleArray = gl.createVertexArray();
-gl.bindVertexArray(particleArray);
-// Gzipped columns of the Morton-sorted particles: x, y, z (low and high bytes of the deltas), speed deltas, radius.
-const stream = new Blob([bytes(DATA.particles)]).stream().pipeThrough(new DecompressionStream("gzip"));
-const columns = new Uint8Array(await new Response(stream).arrayBuffer());
-const particles = new Uint8Array(8 * DATA.count), words = new Uint16Array(particles.buffer);
-for (let axis = 0; axis < 3; axis++)
-  for (let index = 0, value = 0; index < DATA.count; index++) {
-    value = (value + columns[2 * axis * DATA.count + index] + 256 * columns[(2 * axis + 1) * DATA.count + index]) & 65535;
-    words[4 * index + axis] = value;
+// Each frame: gzipped columns of the Morton-sorted particles (x, y, z as low and high bytes of the deltas, speed deltas,
+// radius), turned into 8 bytes per particle: uint16 x, y, z, uint8 speed, uint8 radius.
+async function decode(frame) {
+  const stream = new Blob([bytes(frame.particles)]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const columns = new Uint8Array(await new Response(stream).arrayBuffer()), count = frame.count;
+  const particles = new Uint8Array(8 * count), words = new Uint16Array(particles.buffer);
+  for (let axis = 0; axis < 3; axis++)
+    for (let index = 0, value = 0; index < count; index++) {
+      value = (value + columns[2 * axis * count + index] + 256 * columns[(2 * axis + 1) * count + index]) & 65535;
+      words[4 * index + axis] = value;
+    }
+  for (let index = 0, speed = 0; index < count; index++) {
+    speed = (speed + columns[6 * count + index]) & 255;
+    particles[8 * index + 6] = speed;
+    particles[8 * index + 7] = columns[7 * count + index];
   }
-for (let index = 0, speed = 0; index < DATA.count; index++) {
-  speed = (speed + columns[6 * DATA.count + index]) & 255;
-  particles[8 * index + 6] = speed;
-  particles[8 * index + 7] = columns[7 * DATA.count + index];
+  const particleBuffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, particleBuffer);
+  gl.bufferData(gl.ARRAY_BUFFER, particles, gl.STATIC_DRAW);
+  gl.bindVertexArray(particleArray);
+  gl.enableVertexAttribArray(0);
+  gl.enableVertexAttribArray(1);
+  return {...frame, buffer: particleBuffer};
 }
-const particleBuffer = gl.createBuffer();
-gl.bindBuffer(gl.ARRAY_BUFFER, particleBuffer);
-gl.bufferData(gl.ARRAY_BUFFER, particles, gl.STATIC_DRAW);  // 8 bytes: uint16 x, y, z, uint8 speed, uint8 radius
-gl.enableVertexAttribArray(0);
-gl.vertexAttribPointer(0, 3, gl.UNSIGNED_SHORT, true, 8, 0);
-gl.enableVertexAttribArray(1);
-gl.vertexAttribPointer(1, 2, gl.UNSIGNED_BYTE, true, 8, 6);
+const cache = [];
+const load = index => cache[index] ??= decode(DATA.frames[index]);
+let current = null, wanted = DATA.frames.length - 1;
+const slider = document.getElementById("slider"), playButton = document.getElementById("play");
+slider.max = wanted;
+async function show(index) {  // the latest request wins over late decodes
+  wanted = index;
+  slider.value = index;
+  const frame = await load(index);
+  if (wanted !== index) return;
+  current = frame;
+  // Moving equipment: always from the base vertices, with the frame's 3x4 transform.
+  for (const part of DATA.moving) {
+    const matrix = part.poses[index];
+    for (let start = 3 * part.first; start < 3 * (part.first + part.count); start += 3)
+      for (let axis = 0; axis < 3; axis++)
+        coords[start + axis] = matrix[4 * axis] * meshBase[start] + matrix[4 * axis + 1] * meshBase[start + 1] +
+          matrix[4 * axis + 2] * meshBase[start + 2] + matrix[4 * axis + 3];
+  }
+  if (DATA.moving.length) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, meshBuffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, coords);
+  }
+  const time = frame.time.toFixed(2).replace(".", ",") + " s";
+  document.getElementById("clock").textContent = time;
+  document.getElementById("subtitle").textContent = "t = " + time + " · " + frame.total.toLocaleString("pt-BR") + " partículas";
+  if (!pending) { pending = true; requestAnimationFrame(render); }  // not redraw(): that draws half the particles
+}
+let playing = 0, clock = 0, previous = 0;
+function play(now) {
+  if (current?.time === DATA.frames[wanted].time) {  // hold while the wanted frame is still decoding
+    clock += Math.max(0, Math.min(0.25, (now - previous) / 1000)) * document.getElementById("rate").value;
+    const last = DATA.frames.length - 1, step = last ? DATA.frames[last].time - DATA.frames[last - 1].time : 1;
+    if (clock >= DATA.frames[last].time + step) clock = DATA.frames[0].time;
+    let index = last;
+    while (index && DATA.frames[index].time > clock + 1e-6) index--;
+    if (index !== wanted) show(index);
+  }
+  previous = now;
+  playing = requestAnimationFrame(play);
+}
+function pause() {
+  cancelAnimationFrame(playing);
+  playing = 0;
+  playButton.textContent = "▶ Reproduzir";
+}
+playButton.addEventListener("click", () => {
+  if (playing) return pause();
+  if (wanted === DATA.frames.length - 1) show(0);
+  clock = DATA.frames[wanted].time;
+  previous = performance.now();
+  playing = requestAnimationFrame(play);
+  playButton.textContent = "❚❚ Pausar";
+});
+slider.addEventListener("input", () => { pause(); show(+slider.value); });
+const particleArray = gl.createVertexArray();
 
 const meshArray = gl.createVertexArray();
 gl.bindVertexArray(meshArray);
-buffer(gl.ARRAY_BUFFER, new Float32Array(bytes(DATA.coords).buffer));
+const meshBase = new Float32Array(bytes(DATA.coords).buffer), coords = meshBase.slice();  // coords: as shown now
+const meshBuffer = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, meshBuffer);
+gl.bufferData(gl.ARRAY_BUFFER, coords, gl.DYNAMIC_DRAW);
 gl.enableVertexAttribArray(0);
 gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
 const triangles = new Uint32Array(bytes(DATA.triangles).buffer);
@@ -415,7 +482,7 @@ function fitHeight() {
 
 function render() {
   pending = false;
-  if (!fitted) return;
+  if (!fitted || !current) return;
   const width = Math.round(canvas.clientWidth * devicePixelRatio), height = Math.round(canvas.clientHeight * devicePixelRatio);
   if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
   gl.viewport(0, 0, canvas.width, canvas.height);
@@ -434,18 +501,18 @@ function render() {
   };
   gl.disable(gl.BLEND);
   let at = uniforms(moving ? flatProgram : particleProgram);
-  gl.uniform3fv(at("origin"), low);
-  gl.uniform3fv(at("span"), span);
-  gl.uniform1f(at("maxRadius"), DATA.maxRadius);
-  gl.uniform1f(at("speedScale"), DATA.maxSpeed / DATA.top);
+  gl.uniform3fv(at("origin"), current.origin);
+  gl.uniform3fv(at("span"), current.span);
+  gl.uniform1f(at("maxRadius"), current.maxRadius);
+  gl.uniform1f(at("speedScale"), current.maxSpeed / DATA.top);
   gl.uniform1f(at("canvasHeight"), canvas.height);
   gl.bindVertexArray(particleArray);
   const every = moving ? 2 : 1;  // Morton order: every 2nd particle is an even sample
-  gl.bindBuffer(gl.ARRAY_BUFFER, particleBuffer);
+  gl.bindBuffer(gl.ARRAY_BUFFER, current.buffer);
   gl.vertexAttribPointer(0, 3, gl.UNSIGNED_SHORT, true, 8 * every, 0);
   gl.vertexAttribPointer(1, 2, gl.UNSIGNED_BYTE, true, 8 * every, 6);
   gl.uniform1f(at("grow"), moving ? 1.3 : 1);
-  gl.drawArrays(gl.POINTS, 0, Math.floor(DATA.count / every));
+  gl.drawArrays(gl.POINTS, 0, Math.floor(current.count / every));
   if (document.getElementById("mesh").checked) {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -506,7 +573,6 @@ function orbit(yaw, pitch) {
 
 // Notes: {point: [x, y, z], text}, stored in the #notes script so that they travel with the file.
 const notes = JSON.parse(document.getElementById("notes").textContent);
-const coords = new Float32Array(bytes(DATA.coords).buffer);
 let unsaved = false, confirmNote;
 const editor = document.getElementById("noteEditor"), area = editor.querySelector("textarea"), menu = document.getElementById("menu");
 function editNote(text, confirmText) {  // in-page editor: prompt() does not work in embedded viewers (Teams)
@@ -676,6 +742,7 @@ document.getElementById("mesh").addEventListener("input", redraw);
 if (window.self !== window.top) document.getElementById("save").replaceWith("Para salvar as notas, abra o HTML no navegador.");
 
 orbit(0.6, -0.4);
+show(wanted).then(async () => { for (let index = 0; index < DATA.frames.length; index++) await load(index); });
 new ResizeObserver(() => {  // the frame may start with no size, so fit on the first real one
   if (!canvas.clientWidth || !canvas.clientHeight) return;
   if (!fitted) { halfHeight = fitHeight(); fitted = true; }
@@ -717,29 +784,78 @@ output = filedialog.asksaveasfilename(title="Salvar prévia como", initialdir=de
 if not output:
     raise SystemExit
 
+window = Toplevel(root)  # exporting all frames takes a while
+window.title(TITLE)
+window.resizable(False, False)
+progress = ttk.Progressbar(window, length=320, maximum=len(frames))
+progress.pack(padx=20, pady=20)
+window.protocol("WM_DELETE_WINDOW", lambda: os._exit(0))  # closing the window cancels
+
 try:
-    positions, speeds, radii, kinds = [], [], [], {}  # kinds: particle type id -> (count, sum of scale³, diameter)
-    with h5py.File(data / f"{frames[-1]}.h5", "r") as frame:
-        timestep = next(iter(frame["TimestepData"].values()))
-        time = float(timestep.attrs["time"])
-        setup_index = int(timestep.attrs["creatordata index"])
-        for type_id, particle_type in timestep["ParticleTypes"].items():
-            if "position" not in particle_type or not len(particle_type["position"]):
-                continue
-            spheres = particle_type["spheres"][()]
-            # shortcut: one sphere per particle (bounding radius); draw every sphere if clumps must look real.
-            type_radius = max(np.linalg.norm(s["pos"]) + s["physicalRadius"] for s in spheres)
-            positions.append(particle_type["position"][()])
-            speeds.append(np.linalg.norm(particle_type["velocity"][()], axis=1))
-            radii.append(type_radius * particle_type["scale"][()])
-            scales = particle_type["scale"][()]
-            kinds[type_id] = (len(scales), float((scales ** 3).sum()), 2 * type_radius)
-        transforms = {name: group["global transform"][()] for name, group in timestep["GeometryGroups"].items()}
-    if not positions:
-        messagebox.showerror(TITLE, "O último frame não tem partículas.")
+    packed_frames, low, high, top_speed, motions = [], np.full(3, np.inf), np.full(3, -np.inf), 0.0, []
+    for done, frame_number in enumerate(frames):
+        progress["value"] = done
+        window.update()
+        positions, speeds, radii, kinds = [], [], [], {}  # kinds: particle type id -> (count, sum of scale³, diameter)
+        with h5py.File(data / f"{frame_number}.h5", "r") as frame:
+            timestep = next(iter(frame["TimestepData"].values()))
+            time = float(timestep.attrs["time"])
+            setup_index = int(timestep.attrs["creatordata index"])
+            for type_id, particle_type in timestep["ParticleTypes"].items():
+                if "position" not in particle_type or not len(particle_type["position"]):
+                    continue
+                spheres = particle_type["spheres"][()]
+                # shortcut: one sphere per particle (bounding radius); draw every sphere if clumps must look real.
+                type_radius = max(np.linalg.norm(s["pos"]) + s["physicalRadius"] for s in spheres)
+                positions.append(particle_type["position"][()])
+                speeds.append(np.linalg.norm(particle_type["velocity"][()], axis=1))
+                radii.append(type_radius * particle_type["scale"][()])
+                scales = particle_type["scale"][()]
+                kinds[type_id] = (len(scales), float((scales ** 3).sum()), 2 * type_radius)
+            transforms = {name: group["global transform"][()] for name, group in timestep["GeometryGroups"].items()}
+        if not positions:  # e.g. the initial state
+            continue
+        position = np.concatenate(positions)
+        speed = np.concatenate(speeds)
+        radius = np.concatenate(radii)
+        origin = position.min(0)
+        span = np.maximum(position.max(0) - origin, 1e-9)
+        max_speed = float(speed.max()) or 1.0
+        cells = np.rint((position - origin) / span * 65535).astype("<u2")
+        # Morton order puts neighbours together, so the deltas are small and compress well.
+        morton = np.zeros(len(cells), np.uint64)
+        for bit in range(16):
+            for axis in range(3):
+                morton |= (cells[:, axis].astype(np.uint64) >> np.uint64(bit) & np.uint64(1)) << np.uint64(3 * bit + axis)
+        order = np.argsort(morton, kind="stable")
+        # Drop buried particles (their grid cell has all 6 neighbour cells occupied): invisible from outside.
+        grid = np.floor((position - origin) / (2.4 * np.median(radius))).astype(np.int64) + 1
+        shape = grid.max(0) + 2
+        keys = np.ravel_multi_index(grid.T, shape)
+        occupied = np.unique(keys)
+        inner = np.ones(len(occupied), bool)
+        for step in (1, shape[2], shape[1] * shape[2]):
+            inner &= np.isin(occupied + step, occupied) & np.isin(occupied - step, occupied)
+        order = order[~np.isin(keys[order], occupied[inner])]
+        steps = np.diff(cells[order], axis=0, prepend=np.zeros((1, 3), "<u2"))  # uint16 wraps around
+        speed_bytes = np.rint(speed[order] / max_speed * 255).astype("u1")
+        columns = [part for axis in range(3) for part in (steps[:, axis].astype("u1"), (steps[:, axis] >> 8).astype("u1"))]
+        columns += [np.diff(speed_bytes, prepend=np.uint8(0)), np.rint(radius[order] / radius.max() * 255).astype("u1")]
+        packed = gzip.compress(b"".join(column.tobytes() for column in columns), 9)
+        low, high = np.minimum(low, position.min(0)), np.maximum(high, position.max(0))
+        top_speed = max(top_speed, max_speed)
+        packed_frames.append({"time": time, "total": len(position), "count": len(order), "origin": origin.tolist(), "span": span.tolist(),
+                              "maxRadius": float(radius.max()), "maxSpeed": max_speed, "particles": base64.b64encode(packed).decode()})
+        motions.append(transforms)
+        last_setup, last_kinds = setup_index, kinds
+    if not packed_frames:
+        messagebox.showerror(TITLE, "Nenhum frame tem partículas.")
         raise SystemExit
+    # Equipment shapes and material table: as in the last frame with particles.
+    setup_index, transforms, kinds = last_setup, motions[-1], last_kinds
 
     coords, faces_by_material, vertex_total = [], {}, 0
+    moving, reached = [], []  # equipment that moves, and the extremes of where it goes
     with h5py.File(data / f"{setup_index}.h5", "r") as setup:
         creator = setup[f"CreatorData/{setup_index}"]
         flow = 0.0  # kg/s of the enabled mass generation factories
@@ -749,7 +865,16 @@ try:
             if "coords" not in group:
                 continue
             matrix = transforms.get(name, np.eye(4))
-            coords.append(group["coords"][()] @ matrix[:3, :3].T + matrix[:3, 3])
+            vertices = group["coords"][()]
+            poses = [other.get(name, matrix) for other in motions]
+            if all(np.allclose(pose, matrix) for pose in poses):
+                coords.append(vertices @ matrix[:3, :3].T + matrix[:3, 3])
+            else:  # the page places it in each frame
+                coords.append(vertices)
+                moving.append({"first": vertex_total, "count": len(vertices), "poses": [pose[:3].ravel().tolist() for pose in poses]})
+                for pose in poses:
+                    placed = vertices @ pose[:3, :3].T + pose[:3, 3]
+                    reached += [placed.min(0), placed.max(0)]
             material = group.attrs.get("material name", b"").decode() or "Sem material (virtual)"
             faces, names = faces_by_material.setdefault(material, ([], []))
             faces.append(group["triangle nodes"][()] + vertex_total)
@@ -786,50 +911,22 @@ try:
         groups.append({"material": material, "geometries": names, "first": first, "count": 3 * sum(map(len, faces))})
         first += groups[-1]["count"]
 
-    position = np.concatenate(positions)
-    speed = np.concatenate(speeds)
-    radius = np.concatenate(radii)
-    origin = position.min(0)
-    span = np.maximum(position.max(0) - origin, 1e-9)
-    max_speed = float(speed.max()) or 1.0
-    cells = np.rint((position - origin) / span * 65535).astype("<u2")
-    # Morton order puts neighbours together, so the deltas are small and compress well.
-    morton = np.zeros(len(cells), np.uint64)
-    for bit in range(16):
-        for axis in range(3):
-            morton |= (cells[:, axis].astype(np.uint64) >> np.uint64(bit) & np.uint64(1)) << np.uint64(3 * bit + axis)
-    order = np.argsort(morton, kind="stable")
-    # Drop buried particles (their grid cell has all 6 neighbour cells occupied): invisible from outside.
-    grid = np.floor((position - origin) / (2.4 * np.median(radius))).astype(np.int64) + 1
-    shape = grid.max(0) + 2
-    keys = np.ravel_multi_index(grid.T, shape)
-    occupied = np.unique(keys)
-    inner = np.ones(len(occupied), bool)
-    for step in (1, shape[2], shape[1] * shape[2]):
-        inner &= np.isin(occupied + step, occupied) & np.isin(occupied - step, occupied)
-    order = order[~np.isin(keys[order], occupied[inner])]
-    steps = np.diff(cells[order], axis=0, prepend=np.zeros((1, 3), "<u2"))  # uint16 wraps around
-    speed_bytes = np.rint(speed[order] / max_speed * 255).astype("u1")
-    columns = [part for axis in range(3) for part in (steps[:, axis].astype("u1"), (steps[:, axis] >> 8).astype("u1"))]
-    columns += [np.diff(speed_bytes, prepend=np.uint8(0)), np.rint(radius[order] / radius.max() * 255).astype("u1")]
-    packed = gzip.compress(b"".join(column.tobytes() for column in columns), 9)
     mesh = np.concatenate(coords) if coords else np.zeros((0, 3))
     faces = np.concatenate(triangles) if triangles else np.zeros((0, 3))
     encode = lambda array: base64.b64encode(array.tobytes()).decode()
     payload = {
-        "groups": groups, "count": len(order), "origin": origin.tolist(), "span": span.tolist(), "maxRadius": float(radius.max()),
-        "maxSpeed": max_speed, "top": max(1, min(round(max_speed), 10)),  # rounded max of this frame, capped at 10 m/s
-        "depth": float(np.linalg.norm(np.ptp(np.concatenate([mesh, position]), axis=0))) * 4,
-        "particles": base64.b64encode(packed).decode(), "coords": encode(mesh.astype("<f4")), "triangles": encode(faces.astype("<u4")),
+        "groups": groups, "moving": moving, "frames": packed_frames, "origin": low.tolist(), "span": np.maximum(high - low, 1e-9).tolist(),
+        "top": max(1, min(round(top_speed), 10)),  # rounded max of all frames, capped at 10 m/s
+        "depth": float(np.linalg.norm(np.ptp(np.concatenate([mesh, [low, high, *reached]]), axis=0))) * 4,
+        "coords": encode(mesh.astype("<f4")), "triangles": encode(faces.astype("<u4")),
     }
-    count = f"{len(position):,}".replace(",", ".")
-    subtitle = f"t = {time:.2f} s".replace(".", ",") + f" · {count} partículas"
-    page = (PAGE.replace("__TITLE__", html.escape(dem.stem)).replace("__SUBTITLE__", subtitle)
+    page = (PAGE.replace("__TITLE__", html.escape(dem.stem))
             .replace("__MATERIAL__", particle_info).replace("__DATA__", json.dumps(payload).replace("<", "\\u003c")))
     Path(output).write_text(page, encoding="utf-8")
 except Exception as error:
     messagebox.showerror(TITLE, f"Não foi possível criar a prévia:\n{error}")
     raise SystemExit
+window.destroy()
 
 # With two graphics cards, browsers use the integrated one, far slower for this page: offer the Windows setting.
 cards = 0
