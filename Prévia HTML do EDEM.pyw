@@ -8,6 +8,8 @@ import math
 import os
 import re
 import winreg
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tkinter import PhotoImage, Tk, Toplevel, filedialog, messagebox, ttk
 
@@ -341,13 +343,21 @@ function program(vertex, fragment) {
 }
 
 const particleVertex = `
-layout(location = 0) in vec3 position; layout(location = 1) in vec2 speedRadius;
+layout(location = 0) in vec3 position; layout(location = 1) in vec2 speedRadius; layout(location = 2) in vec3 travel; layout(location = 3) in vec2 ending;
+uniform float fraction; uniform vec3 boxLow, boxHigh;
 uniform vec3 origin, span; uniform float maxRadius, speedScale, canvasHeight, grow;
 out vec3 color;
 void main() {
-  gl_Position = project(origin + position * span);
+  // travel is rounded to 2 cm: a fixed random offset per particle keeps the rounding from opening stripes
+  uvec3 mixed = uvec3(uint(gl_VertexID)) * uvec3(2654435761u, 3266489917u, 668265263u);
+  mixed = (mixed ^ (mixed >> 15u)) * 2246822519u;
+  vec3 jitter = travel == vec3(0.0) ? vec3(0.0) : vec3(mixed >> 8u) / 16777216.0 - 0.5;
+  vec3 point = origin + position * span + (travel + jitter) * 0.02 * fraction;
+  gl_Position = project(point);
   gl_PointSize = max(1.0, grow * speedRadius.y * maxRadius * canvasHeight / halfHeight);
-  float level = clamp(speedRadius.x * speedScale, 0.0, 1.0) * 4.0;
+  float level = clamp(mix(speedRadius.x, ending.x, fraction) * speedScale, 0.0, 1.0) * 4.0;
+  // not born yet, or gone out of the simulated space
+  if (ending.y > fraction || any(lessThan(point, boxLow)) || any(greaterThan(point, boxHigh))) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   color = clamp(vec3(level - 2.0, level < 3.0 ? level : 4.0 - level, 2.0 - level), 0.0, 1.0);
 }`;
 const particleProgram = program(particleVertex, `
@@ -398,11 +408,22 @@ async function decode(frame) {
   gl.bindVertexArray(particleArray);
   gl.enableVertexAttribArray(0);
   gl.enableVertexAttribArray(1);
-  return {...frame, buffer: particleBuffer};
+  // 8 bytes: int8 travel x, y, z to the next frame, uint8 speed there, uint8 moment of appearance.
+  const motion = new Int8Array(8 * count);
+  const moves = new Int8Array(await new Response(new Blob([bytes(frame.motion)]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+  for (let part = 0; part < 5; part++)
+    for (let index = 0; index < count; index++) motion[8 * index + part] = moves[part * count + index];
+  const motionBuffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, motionBuffer);
+  gl.bufferData(gl.ARRAY_BUFFER, motion, gl.STATIC_DRAW);
+  gl.bindVertexArray(particleArray);  // a redraw during the await above leaves the mesh one bound
+  gl.enableVertexAttribArray(2);
+  gl.enableVertexAttribArray(3);
+  return {...frame, buffer: particleBuffer, motionBuffer, until: DATA.frames[DATA.frames.indexOf(frame) + 1]?.time};
 }
 const cache = [];
 const load = index => cache[index] ??= decode(DATA.frames[index]);
-let current = null, wanted = DATA.frames.length - 1;
+let current = null, wanted = DATA.frames.length - 1, elapsed = 0;  // elapsed: seconds past the shown frame
 const slider = document.getElementById("slider"), playButton = document.getElementById("play");
 slider.max = wanted;
 async function show(index) {  // the latest request wins over late decodes
@@ -411,6 +432,7 @@ async function show(index) {  // the latest request wins over late decodes
   const frame = await load(index);
   if (wanted !== index) return;
   current = frame;
+  elapsed = 0;
   // Moving equipment: always from the base vertices, with the frame's 3x4 transform.
   for (const part of DATA.moving) {
     const matrix = part.poses[index];
@@ -428,7 +450,7 @@ async function show(index) {  // the latest request wins over late decodes
   document.getElementById("subtitle").textContent = "t = " + time + " · " + frame.total.toLocaleString("pt-BR") + " partículas";
   if (!pending) { pending = true; requestAnimationFrame(render); }  // not redraw(): that draws half the particles
 }
-let playing = 0, clock = 0, previous = 0;
+let playing = 0, clock = 0, previous = 0, due = 0;  // due: earliest time of the next drawn step
 function play(now) {
   if (current?.time === DATA.frames[wanted].time) {  // hold while the wanted frame is still decoding
     clock += Math.max(0, Math.min(0.25, (now - previous) / 1000)) * document.getElementById("rate").value;
@@ -436,7 +458,19 @@ function play(now) {
     if (clock >= DATA.frames[last].time + step) clock = DATA.frames[0].time;
     let index = last;
     while (index && DATA.frames[index].time > clock + 1e-6) index--;
-    if (index !== wanted) show(index);
+    if (now >= due) {  // particle flow capped at 45 frames per second
+      due = Math.max(due, now - 1000 / 45) + 1000 / 45;
+      if (index !== wanted) show(index);
+      else {  // between saved frames: move the particles toward their next position
+        const next = index < last ? DATA.frames[index + 1].time - DATA.frames[index].time : step;
+        const moved = Math.max(0, Math.min(next, clock - DATA.frames[index].time));
+        if (moved !== elapsed) {
+          elapsed = moved;
+          document.getElementById("clock").textContent = (DATA.frames[index].time + elapsed).toFixed(2).replace(".", ",") + " s";
+          if (!pending) { pending = true; requestAnimationFrame(render); }
+        }
+      }
+    }
   }
   previous = now;
   playing = requestAnimationFrame(play);
@@ -511,6 +545,12 @@ function render() {
   gl.bindBuffer(gl.ARRAY_BUFFER, current.buffer);
   gl.vertexAttribPointer(0, 3, gl.UNSIGNED_SHORT, true, 8 * every, 0);
   gl.vertexAttribPointer(1, 2, gl.UNSIGNED_BYTE, true, 8 * every, 6);
+  gl.bindBuffer(gl.ARRAY_BUFFER, current.motionBuffer);
+  gl.vertexAttribPointer(2, 3, gl.BYTE, false, 8 * every, 0);
+  gl.vertexAttribPointer(3, 2, gl.UNSIGNED_BYTE, true, 8 * every, 3);
+  gl.uniform3fv(at("boxLow"), DATA.origin.map(value => value - 0.01));  // 1 cm: the position rounding
+  gl.uniform3fv(at("boxHigh"), DATA.origin.map((value, axis) => value + DATA.span[axis] + 0.01));
+  gl.uniform1f(at("fraction"), current.until ? elapsed / (current.until - current.time) : 0);
   gl.uniform1f(at("grow"), moving ? 1.3 : 1);
   gl.drawArrays(gl.POINTS, 0, Math.floor(current.count / every));
   if (document.getElementById("mesh").checked) {
@@ -784,6 +824,98 @@ output = filedialog.asksaveasfilename(title="Salvar prévia como", initialdir=de
 if not output:
     raise SystemExit
 
+def read_frame(frame_number: int) -> dict | None:
+    """One frame's particles, which of them are visible and where the equipment is."""
+    positions, speeds, radii, kinds, velocities, identifiers, births = [], [], [], {}, [], [], []  # kinds: particle type id -> (count, sum of scale³, diameter)
+    with h5py.File(data / f"{frame_number}.h5", "r") as frame:
+        timestep = next(iter(frame["TimestepData"].values()))
+        time = float(timestep.attrs["time"])
+        setup_index = int(timestep.attrs["creatordata index"])
+        for type_id, particle_type in timestep["ParticleTypes"].items():
+            if "position" not in particle_type or not len(particle_type["position"]):
+                continue
+            spheres = particle_type["spheres"][()]
+            # shortcut: one sphere per particle (bounding radius); draw every sphere if clumps must look real.
+            type_radius = max(np.linalg.norm(s["pos"]) + s["physicalRadius"] for s in spheres)
+            positions.append(particle_type["position"][()])
+            speeds.append(np.linalg.norm(particle_type["velocity"][()], axis=1))
+            velocities.append(particle_type["velocity"][()])
+            births.append(particle_type["creation time"][()].ravel())
+            identifiers.append(particle_type["ids"][()].ravel().astype(np.int64) + int(type_id) * 10**10)
+            radii.append(type_radius * particle_type["scale"][()])
+            scales = particle_type["scale"][()]
+            kinds[type_id] = (len(scales), float((scales ** 3).sum()), 2 * type_radius)
+        transforms = {name: group["global transform"][()] for name, group in timestep["GeometryGroups"].items()}
+    if not positions:  # e.g. the initial state
+        return None
+    position = np.concatenate(positions)
+    speed = np.concatenate(speeds)
+    radius = np.concatenate(radii)
+    identifier, velocity, birth = np.concatenate(identifiers), np.concatenate(velocities), np.concatenate(births)
+    # Drop buried particles (their grid cell has all 6 neighbour cells occupied): invisible from outside.
+    grid = np.floor((position - position.min(0)) / (2.4 * np.median(radius))).astype(np.int64) + 1
+    shape = grid.max(0) + 2
+    keys = np.ravel_multi_index(grid.T, shape)
+    occupied, buried = np.sort(keys), np.ones(len(keys), bool)
+    for step in (1, shape[2], shape[1] * shape[2]):
+        for neighbour in (keys + step, keys - step):
+            buried &= occupied[np.minimum(np.searchsorted(occupied, neighbour), len(occupied) - 1)] == neighbour
+    visible = np.flatnonzero(~buried)
+    return {"time": time, "setup_index": setup_index, "kinds": kinds, "transforms": transforms, "position": position,
+            "velocity": velocity, "speed": speed, "radius": radius, "identifier": identifier, "birth": birth, "visible": visible}
+
+def pack_frame(current: dict, following: dict | None) -> dict:
+    """The page's data for one frame: the stored particles and how they move until the next one."""
+    time, position, velocity, speed, radius, identifier, visible = (
+        current[name] for name in ("time", "position", "velocity", "speed", "radius", "identifier", "visible"))
+    # Stored: start, end, both speeds, radius and when it appears (0: from the start).
+    start, end, start_speed, end_speed = position[visible], position[visible], speed[visible], speed[visible]
+    size, appears = radius[visible], np.zeros(len(visible))
+    if following:
+        next_id, next_position, next_velocity = following["identifier"], following["position"], following["velocity"]
+        next_speed, next_radius, next_birth, next_visible = (following[name] for name in ("speed", "radius", "birth", "visible"))
+        duration = following["time"] - time
+        sorter = np.argsort(next_id)
+        match = sorter[np.minimum(np.searchsorted(next_id, identifier[visible], sorter=sorter), len(next_id) - 1)]
+        found = next_id[match] == identifier[visible]
+        end = np.where(found[:, None], next_position[match], start + velocity[visible] * duration)
+        end_speed = np.where(found, next_speed[match], start_speed)
+        # Seen in the next frame only: born in between, or buried until then.
+        extra = next_visible[~np.isin(next_id[next_visible], identifier[visible])]
+        sorter = np.argsort(identifier)
+        match = sorter[np.minimum(np.searchsorted(identifier, next_id[extra], sorter=sorter), len(identifier) - 1)]
+        found = identifier[match] == next_id[extra]
+        start = np.concatenate([start, np.where(found[:, None], position[match], next_position[extra] - next_velocity[extra] * duration)])
+        end = np.concatenate([end, next_position[extra]])
+        start_speed = np.concatenate([start_speed, np.where(found, speed[match], next_speed[extra])])
+        end_speed = np.concatenate([end_speed, next_speed[extra]])
+        size = np.concatenate([size, next_radius[extra]])
+        appears = np.concatenate([appears, np.where(found, 0, np.clip(np.rint((next_birth[extra] - time) / duration * 255), 1, 255))])
+    max_speed = float(max(start_speed.max(), end_speed.max())) or 1.0
+    origin = start.min(0)
+    span = np.full(3, max(65535 * size.min() / 2, np.ptp(start, axis=0).max()))  # position step: half the smallest radius
+    cells = np.rint((start - origin) / span * 65535).astype("<u2")
+    # Morton order puts neighbours together, so the deltas are small and compress well.
+    morton = np.zeros(len(cells), np.uint64)
+    for axis in range(3):
+        spread = cells[:, axis].astype(np.uint64)
+        for shift, mask in ((32, 0x1F00000000FFFF), (16, 0x1F0000FF0000FF), (8, 0x100F00F00F00F00F),
+                            (4, 0x10C30C30C30C30C3), (2, 0x1249249249249249)):
+            spread = (spread | spread << np.uint64(shift)) & np.uint64(mask)
+        morton |= spread << np.uint64(axis)
+    order = np.argsort(morton, kind="stable")
+    level = lambda values: np.rint(np.rint(values / max_speed * 31) * 255 / 31).astype("u1")
+    steps = np.diff(cells[order], axis=0, prepend=np.zeros((1, 3), "<u2"))  # uint16 wraps around
+    speed_bytes = level(start_speed[order])
+    columns = [part for axis in range(3) for part in (steps[:, axis].astype("u1"), (steps[:, axis] >> 8).astype("u1"))]
+    columns += [np.diff(speed_bytes, prepend=np.uint8(0)), np.rint(size[order] / size.max() * 255).astype("u1")]
+    packed = gzip.compress(b"".join(column.tobytes() for column in columns), 6)  # 9 is 15x slower here and no smaller
+    moves = np.clip(np.rint((end - start)[order] / 0.02), -127, 127).astype("i1")  # 2 cm steps
+    motion = moves.T.tobytes() + level(end_speed[order]).tobytes() + appears[order].astype("u1").tobytes()
+    return {"time": time, "total": len(position), "count": len(order), "origin": origin.tolist(), "span": span.tolist(),
+            "maxRadius": float(size.max()), "maxSpeed": max_speed, "particles": base64.b64encode(packed).decode(),
+            "motion": base64.b64encode(gzip.compress(motion, 6)).decode()}
+
 window = Toplevel(root)  # exporting all frames takes a while
 window.title(TITLE)
 window.resizable(False, False)
@@ -792,71 +924,35 @@ progress.pack(padx=20, pady=20)
 window.protocol("WM_DELETE_WINDOW", lambda: os._exit(0))  # closing the window cancels
 
 try:
-    packed_frames, low, high, top_speed, motions = [], np.full(3, np.inf), np.full(3, -np.inf), 0.0, []
-    for done, frame_number in enumerate(frames):
-        progress["value"] = done
+    packed_frames, low, high, motions = [], np.full(3, np.inf), np.full(3, -np.inf), []
+    workers = min(8, os.cpu_count() or 1)  # each one holds a frame in memory
+    pool = ThreadPoolExecutor(workers)  # numpy and gzip run outside Python's lock
+    waiting, reads, jobs, current = deque(frames), deque(), [], None
+    while waiting or reads:
+        while waiting and len(reads) < workers:
+            reads.append(pool.submit(read_frame, waiting.popleft()))
+        following = reads.popleft().result()
+        if following:
+            if current:
+                jobs.append(pool.submit(pack_frame, current, following))
+            if len(jobs) > workers:
+                jobs[-workers - 1].result()  # packing must not fall behind reading
+            current = following
+            motions.append(current["transforms"])
+            low = np.minimum(low, current["position"].min(0))
+            high = np.maximum(high, current["position"].max(0))
+        progress["value"] = len(frames) - len(waiting) - len(reads)
         window.update()
-        positions, speeds, radii, kinds = [], [], [], {}  # kinds: particle type id -> (count, sum of scale³, diameter)
-        with h5py.File(data / f"{frame_number}.h5", "r") as frame:
-            timestep = next(iter(frame["TimestepData"].values()))
-            time = float(timestep.attrs["time"])
-            setup_index = int(timestep.attrs["creatordata index"])
-            for type_id, particle_type in timestep["ParticleTypes"].items():
-                if "position" not in particle_type or not len(particle_type["position"]):
-                    continue
-                spheres = particle_type["spheres"][()]
-                # shortcut: one sphere per particle (bounding radius); draw every sphere if clumps must look real.
-                type_radius = max(np.linalg.norm(s["pos"]) + s["physicalRadius"] for s in spheres)
-                positions.append(particle_type["position"][()])
-                speeds.append(np.linalg.norm(particle_type["velocity"][()], axis=1))
-                radii.append(type_radius * particle_type["scale"][()])
-                scales = particle_type["scale"][()]
-                kinds[type_id] = (len(scales), float((scales ** 3).sum()), 2 * type_radius)
-            transforms = {name: group["global transform"][()] for name, group in timestep["GeometryGroups"].items()}
-        if not positions:  # e.g. the initial state
-            continue
-        position = np.concatenate(positions)
-        speed = np.concatenate(speeds)
-        radius = np.concatenate(radii)
-        origin = position.min(0)
-        span = np.full(3, max(65535 * radius.min() / 2, np.ptp(position, axis=0).max()))  # position step: half the smallest radius
-        max_speed = float(speed.max()) or 1.0
-        cells = np.rint((position - origin) / span * 65535).astype("<u2")
-        # Morton order puts neighbours together, so the deltas are small and compress well.
-        morton = np.zeros(len(cells), np.uint64)
-        for axis in range(3):  # interleave the bits of x, y and z, moving all 16 apart at once
-            spread = cells[:, axis].astype(np.uint64)
-            for shift, mask in ((32, 0x1F00000000FFFF), (16, 0x1F0000FF0000FF), (8, 0x100F00F00F00F00F),
-                                (4, 0x10C30C30C30C30C3), (2, 0x1249249249249249)):
-                spread = (spread | spread << np.uint64(shift)) & np.uint64(mask)
-            morton |= spread << np.uint64(axis)
-        order = np.argsort(morton, kind="stable")
-        # Drop buried particles (their grid cell has all 6 neighbour cells occupied): invisible from outside.
-        grid = np.floor((position - origin) / (2.4 * np.median(radius))).astype(np.int64) + 1
-        shape = grid.max(0) + 2
-        keys = np.ravel_multi_index(grid.T, shape)
-        occupied, ordered = np.sort(keys), keys[order]
-        buried = np.ones(len(order), bool)
-        for step in (1, shape[2], shape[1] * shape[2]):
-            for neighbour in (ordered + step, ordered - step):  # binary search: far faster than np.isin
-                buried &= occupied[np.minimum(np.searchsorted(occupied, neighbour), len(occupied) - 1)] == neighbour
-        order = order[~buried]
-        steps = np.diff(cells[order], axis=0, prepend=np.zeros((1, 3), "<u2"))  # uint16 wraps around
-        speed_bytes = np.rint(np.rint(speed[order] / max_speed * 31) * 255 / 31).astype("u1")  # 32 levels compress better
-        columns = [part for axis in range(3) for part in (steps[:, axis].astype("u1"), (steps[:, axis] >> 8).astype("u1"))]
-        columns += [np.diff(speed_bytes, prepend=np.uint8(0)), np.rint(radius[order] / radius.max() * 255).astype("u1")]
-        packed = gzip.compress(b"".join(column.tobytes() for column in columns), 6)  # 9 is 15x slower here and no smaller
-        low, high = np.minimum(low, position.min(0)), np.maximum(high, position.max(0))
-        top_speed = max(top_speed, max_speed)
-        packed_frames.append({"time": time, "total": len(position), "count": len(order), "origin": origin.tolist(), "span": span.tolist(),
-                              "maxRadius": float(radius.max()), "maxSpeed": max_speed, "particles": base64.b64encode(packed).decode()})
-        motions.append(transforms)
-        last_setup, last_kinds = setup_index, kinds
+    if current:
+        jobs.append(pool.submit(pack_frame, current, None))
+    packed_frames = [job.result() for job in jobs]
+    pool.shutdown()
     if not packed_frames:
         messagebox.showerror(TITLE, "Nenhum frame tem partículas.")
         raise SystemExit
     # Equipment shapes and material table: as in the last frame with particles.
-    setup_index, transforms, kinds = last_setup, motions[-1], last_kinds
+    setup_index, transforms, kinds = current["setup_index"], motions[-1], current["kinds"]
+    top_speed = max(frame["maxSpeed"] for frame in packed_frames)
 
     coords, faces_by_material, vertex_total = [], {}, 0
     moving, reached = [], []  # equipment that moves, and the extremes of where it goes
