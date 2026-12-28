@@ -6,6 +6,8 @@ import html
 import json
 import math
 import os
+import re
+import winreg
 from pathlib import Path
 from tkinter import PhotoImage, Tk, filedialog, messagebox
 
@@ -18,13 +20,22 @@ PAGE = r"""<!DOCTYPE html>
 html,body{margin:0;height:100%;overflow:hidden;font:13px "Segoe UI",sans-serif;background:#f4f5f7;color:#222}
 canvas{display:block;width:100%;height:100%;touch-action:none}
 #info,#legend{position:absolute;left:12px;background:#fffc;border:1px solid #ccd;border-radius:6px;padding:8px 12px}
-#info{top:12px}
-#info details label{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:4px 0}
+#info{top:12px;max-height:calc(100% - 340px);overflow:auto}
+.group{display:flex;align-items:center;gap:6px;margin:4px 0}
+.group span{flex:1}
+.group input[type=range]{width:90px}
+table{border-collapse:collapse;margin:4px 0}
+td,th{border:1px solid #ccd;padding:1px 6px;text-align:right;font-weight:normal}
+td:first-child,th:first-child{text-align:left}
 summary{cursor:pointer}
 #legend{bottom:12px;display:flex;gap:8px;align-items:stretch}
 #bar{width:16px;height:220px;background:linear-gradient(to top,#00f,#0ff,#0f0,#ff0,#f00)}
 #ticks{display:flex;flex-direction:column;justify-content:space-between}
 .viewcube{top:0;right:0}
+#save{display:inline-flex;align-items:center;gap:6px;margin:4px 0;padding:6px 14px;border:0;border-radius:999px;cursor:pointer;color:#fff;font:600 13px "Segoe UI",sans-serif;background:linear-gradient(135deg,#3b82f6,#1d4ed8);box-shadow:0 2px 6px #1d4ed855;transition:transform .15s,box-shadow .15s,filter .15s}
+#save:hover{filter:brightness(1.1);transform:translateY(-1px);box-shadow:0 4px 12px #1d4ed866}
+#save:active{transform:translateY(1px);box-shadow:0 1px 3px #1d4ed855}
+#hint{position:absolute;right:12px;bottom:10px;font-size:11px;color:#6f7683;text-shadow:0 0 3px #f4f5f7,0 0 3px #f4f5f7,0 0 3px #f4f5f7;text-align:right;pointer-events:none}
 .note{position:absolute;transform:translate(10px,-50%);background:#fff8c4;border:1px solid #333;border-radius:3px;padding:2px 6px;color:#000;font:12px monospace;white-space:pre;cursor:pointer}
 .note::before{content:'';position:absolute;left:-13px;top:50%;width:6px;height:6px;margin-top:-3px;border-radius:50%;background:#333}
 #menu,#noteEditor{position:absolute;z-index:6;background:#fff;border:1px solid #d9dde5;border-radius:6px;box-shadow:0 4px 14px #0006}
@@ -35,11 +46,12 @@ summary{cursor:pointer}
 #noteEditor textarea{display:block;width:20em;margin-bottom:6px;font:inherit}
 </style></head><body>
 <canvas></canvas>
-<div id="info"><b>__TITLE__</b><br>__SUBTITLE__<br><label><input type="checkbox" id="mesh" checked> Equipamentos</label> <button id="save">Salvar notas</button>
-<details><summary>Aparência dos equipamentos</summary>
-<label>Opacidade <input type="range" id="opacity" min="0" max="100" value="22"></label>
-<label>Cor <input type="color" id="color" value="#999999"></label></details>
-<small>Arrastar: girar · Roda: zoom · Botão direito: arrastar move, clicar no equipamento anota<br>Clique numa nota para editar (vazio apaga)</small></div>
+<div id="info"><b>__TITLE__</b><br>__SUBTITLE__<br><label><input type="checkbox" id="mesh" checked> Equipamentos</label>
+<details><summary>Materiais dos equipamentos (cor e opacidade)</summary><div id="groups"></div></details>
+<details><summary>Material das partículas</summary>__MATERIAL__</details>
+<button id="save" title="Na primeira vez, selecione este mesmo arquivo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM7 3v6h8V3M7 21v-7h10v7"/></svg>Salvar notas</button>
+</div>
+<div id="hint">Arrastar: girar · Roda: zoom · Botão direito: arrastar move, clicar no equipamento anota<br>Clique numa nota para editar (vazio apaga)</div>
 <div id="legend"><div>Velocidade (m/s)<div style="display:flex;gap:8px;margin-top:6px"><div id="bar"></div><div id="ticks"></div></div></div></div>
 <div id="menu" hidden><button id="noteAdd">Adicionar nota</button></div>
 <div id="noteEditor" hidden><textarea rows="3" placeholder="Texto da nota (vazio apaga)"></textarea><button id="noteOk">OK</button> <button id="noteCancel">Cancelar</button></div>
@@ -283,6 +295,22 @@ const bytes = text => Uint8Array.from(atob(text), letter => letter.charCodeAt(0)
 for (let step = 5; step >= 0; step--)
   document.getElementById("ticks").insertAdjacentHTML("beforeend", "<span>" + (step / 5 * DATA.top).toFixed(1).replace(".", ",") + "</span>");
 
+// One row per equipment material: color and opacity of its meshes.
+const groups = DATA.groups.map(group => {
+  const row = document.getElementById("groups").appendChild(document.createElement("div"));
+  row.className = "group";
+  row.title = group.geometries.join(", ");
+  row.appendChild(document.createElement("span")).textContent = group.material;
+  const color = row.appendChild(document.createElement("input")), opacity = row.appendChild(document.createElement("input"));
+  color.type = "color";
+  color.value = "#999999";
+  opacity.type = "range";
+  opacity.value = 22;
+  opacity.title = "Opacidade";
+  for (const input of [color, opacity]) input.addEventListener("input", () => redraw());
+  return {...group, color, opacity};
+});
+
 const HEAD = `#version 300 es
 precision highp float;
 `;
@@ -305,16 +333,17 @@ function program(vertex, fragment) {
   return linked;
 }
 
-const particleProgram = program(`
+const particleVertex = `
 layout(location = 0) in vec3 position; layout(location = 1) in vec2 speedRadius;
-uniform vec3 origin, span; uniform float maxRadius, speedScale, canvasHeight;
+uniform vec3 origin, span; uniform float maxRadius, speedScale, canvasHeight, grow;
 out vec3 color;
 void main() {
   gl_Position = project(origin + position * span);
-  gl_PointSize = max(1.0, speedRadius.y * maxRadius * canvasHeight / halfHeight);
+  gl_PointSize = max(1.0, grow * speedRadius.y * maxRadius * canvasHeight / halfHeight);
   float level = clamp(speedRadius.x * speedScale, 0.0, 1.0) * 4.0;
   color = clamp(vec3(level - 2.0, level < 3.0 ? level : 4.0 - level, 2.0 - level), 0.0, 1.0);
-}`, `
+}`;
+const particleProgram = program(particleVertex, `
 in vec3 color; out vec4 pixel;
 void main() {
   vec2 disc = gl_PointCoord * 2.0 - 1.0;
@@ -322,6 +351,10 @@ void main() {
   if (inside < 0.0) discard;
   pixel = vec4(color * (0.55 + 0.45 * sqrt(inside)), 1.0);
 }`);
+// While moving: flat squares. Without discard the GPU can skip hidden pixels early.
+const flatProgram = program(particleVertex, `
+in vec3 color; out vec4 pixel;
+void main() { pixel = vec4(color * 0.9, 1.0); }`);
 
 const meshProgram = program(`
 layout(location = 0) in vec3 position; out vec3 world;
@@ -352,7 +385,9 @@ for (let index = 0, speed = 0; index < DATA.count; index++) {
   particles[8 * index + 6] = speed;
   particles[8 * index + 7] = columns[7 * DATA.count + index];
 }
-buffer(gl.ARRAY_BUFFER, particles);  // 8 bytes: uint16 x, y, z, uint8 speed, uint8 radius
+const particleBuffer = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, particleBuffer);
+gl.bufferData(gl.ARRAY_BUFFER, particles, gl.STATIC_DRAW);  // 8 bytes: uint16 x, y, z, uint8 speed, uint8 radius
 gl.enableVertexAttribArray(0);
 gl.vertexAttribPointer(0, 3, gl.UNSIGNED_SHORT, true, 8, 0);
 gl.enableVertexAttribArray(1);
@@ -381,8 +416,8 @@ function fitHeight() {
 function render() {
   pending = false;
   if (!fitted) return;
-  canvas.width = canvas.clientWidth * devicePixelRatio;
-  canvas.height = canvas.clientHeight * devicePixelRatio;
+  const width = Math.round(canvas.clientWidth * devicePixelRatio), height = Math.round(canvas.clientHeight * devicePixelRatio);
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
   gl.viewport(0, 0, canvas.width, canvas.height);
   gl.clearColor(0.957, 0.961, 0.969, 1);
   gl.enable(gl.DEPTH_TEST);
@@ -398,24 +433,32 @@ function render() {
     return at;
   };
   gl.disable(gl.BLEND);
-  let at = uniforms(particleProgram);
+  let at = uniforms(moving ? flatProgram : particleProgram);
   gl.uniform3fv(at("origin"), low);
   gl.uniform3fv(at("span"), span);
   gl.uniform1f(at("maxRadius"), DATA.maxRadius);
   gl.uniform1f(at("speedScale"), DATA.maxSpeed / DATA.top);
   gl.uniform1f(at("canvasHeight"), canvas.height);
   gl.bindVertexArray(particleArray);
-  gl.drawArrays(gl.POINTS, 0, DATA.count);
+  const every = moving ? 2 : 1;  // Morton order: every 2nd particle is an even sample
+  gl.bindBuffer(gl.ARRAY_BUFFER, particleBuffer);
+  gl.vertexAttribPointer(0, 3, gl.UNSIGNED_SHORT, true, 8 * every, 0);
+  gl.vertexAttribPointer(1, 2, gl.UNSIGNED_BYTE, true, 8 * every, 6);
+  gl.uniform1f(at("grow"), moving ? 1.3 : 1);
+  gl.drawArrays(gl.POINTS, 0, Math.floor(DATA.count / every));
   if (document.getElementById("mesh").checked) {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    const opacity = document.getElementById("opacity").value / 100, color = document.getElementById("color").value;
-    gl.depthMask(opacity === 1);
     at = uniforms(meshProgram);
-    gl.uniform1f(at("opacity"), opacity);
-    gl.uniform3fv(at("tint"), [1, 3, 5].map(start => parseInt(color.slice(start, start + 2), 16) / 255));
     gl.bindVertexArray(meshArray);
-    gl.drawElements(gl.TRIANGLES, triangles.length, gl.UNSIGNED_INT, 0);
+    for (const group of [...groups].sort((first, second) => second.opacity.value - first.opacity.value)) {  // opaque ones first
+      const opacity = group.opacity.value / 100;
+      if (!opacity) continue;
+      gl.depthMask(opacity === 1);
+      gl.uniform1f(at("opacity"), opacity);
+      gl.uniform3fv(at("tint"), [1, 3, 5].map(start => parseInt(group.color.value.slice(start, start + 2), 16) / 255));
+      gl.drawElements(gl.TRIANGLES, group.count, gl.UNSIGNED_INT, 4 * group.first);
+    }
   }
   for (const note of notes) {
     const offset = note.point.map((value, axis) => value - target[axis]);
@@ -424,7 +467,11 @@ function render() {
   }
   cube.update();
 }
+let moving = false, settle;  // "moving" lasts until 200 ms without a redraw
 function redraw() {
+  moving = true;
+  clearTimeout(settle);
+  settle = setTimeout(() => { moving = false; requestAnimationFrame(render); }, 200);
   if (!pending) { pending = true; requestAnimationFrame(render); }
 }
 
@@ -492,7 +539,7 @@ function pick(clientX, clientY) {
   const perPixel = 2 * halfHeight / canvas.clientHeight;
   const acrossX = (clientX - canvas.clientWidth / 2) * perPixel, acrossY = (canvas.clientHeight / 2 - clientY) * perPixel;
   let best = null, bestDepth = -Infinity;
-  for (let first = 0; first < triangles.length; first += 3) {
+  for (const group of groups) for (let first = group.first; group.opacity.value > 0 && first < group.first + group.count; first += 3) {
     const corners = [0, 1, 2].map(corner => Array.from(coords.subarray(3 * triangles[first + corner], 3 * triangles[first + corner] + 3)));
     const flat = corners.map(point => {
       const offset = point.map((value, axis) => value - target[axis]);
@@ -561,24 +608,37 @@ if (navigator.getGamepads) {
   }, {capture: true, passive: false});
 }
 
-let file = null;  // chosen on the first save, then overwritten without asking
+// Overwrites this very file. A page cannot write to disk on its own: the first time, the user points at the file, and
+// the browser keeps that handle (IndexedDB), so that later only its permission prompt may show up.
+let file;
+const settled = request => new Promise((resolve, reject) => {
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+});
 document.getElementById("save").addEventListener("click", async () => {
+  if (!window.showOpenFilePicker) return alert("Para salvar as notas, abra o HTML no Chrome ou no Edge.");
   const json = JSON.stringify(notes.map(({point, text}) => ({point, text}))).replace(/</g, "\\u003c");
   const page = source.replace(/(<script type="application\/json" id="notes">)[\s\S]*?(<\/script>)/, (match, open, close) => open + json + close);
   const name = decodeURIComponent(location.pathname.split("/").pop());
   try {
-    if (window.showSaveFilePicker) {
-      file ??= await showSaveFilePicker({suggestedName: name, types: [{description: "Página HTML", accept: {"text/html": [".html"]}}]});
-      const writer = await file.createWritable();
-      await writer.write(page);
-      await writer.close();
-    } else {  // no file access (Firefox): download a copy
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(new Blob([page], {type: "text/html"}));
-      link.download = name;
-      link.click();
+    const opening = indexedDB.open("edem-preview");
+    opening.onupgradeneeded = () => opening.result.createObjectStore("files");
+    const database = await settled(opening);
+    const files = () => database.transaction("files", "readwrite").objectStore("files");
+    file ??= await settled(files().get(location.href));
+    if (file && await file.requestPermission({mode: "readwrite"}) !== "granted") return;
+    if (file) await file.getFile().catch(() => file = undefined);  // moved or deleted: pick again
+    if (!file) {
+      const [picked] = await showOpenFilePicker({types: [{description: "Página HTML", accept: {"text/html": [".html"]}}]});
+      if (picked.name !== name) return alert("Escolha o próprio arquivo, " + name + ", para sobrescrevê-lo.");
+      await settled(files().put(picked, location.href));
+      file = picked;
     }
+    const writer = await file.createWritable();
+    await writer.write(page);
+    await writer.close();
     unsaved = false;
+    alert("Notas salvas.");
   } catch (error) {
     if (error.name !== "AbortError") alert("Não foi possível salvar: " + error.message);
   }
@@ -611,7 +671,7 @@ canvas.addEventListener("wheel", event => {  // zoom keeping the point under the
   halfHeight *= factor;
   redraw();
 }, {passive: false});
-for (const id of ["mesh", "opacity", "color"]) document.getElementById(id).addEventListener("input", redraw);
+document.getElementById("mesh").addEventListener("input", redraw);
 // Embedded (Teams): no file picker nor download.
 if (window.self !== window.top) document.getElementById("save").replaceWith("Para salvar as notas, abra o HTML no navegador.");
 
@@ -638,10 +698,15 @@ except ImportError:
     messagebox.showerror(TITLE, "Esta ferramenta precisa do h5py.\nInstale com:  pip install h5py")
     raise SystemExit
 
-dem = filedialog.askopenfilename(title="Selecione o projeto do EDEM", filetypes=[("Projeto do EDEM", "*.dem")])
+last_dem_file = Path(os.environ["LOCALAPPDATA"]) / "Edem Helper" / "last_preview_dem.txt"  # the dialog starts in its folder
+last_folder = Path(last_dem_file.read_text(encoding="utf-8")).parent if last_dem_file.is_file() else None
+dem = filedialog.askopenfilename(title="Selecione o projeto do EDEM", filetypes=[("Projeto do EDEM", "*.dem")],
+                                 initialdir=last_folder if last_folder and last_folder.is_dir() else None)
 if not dem:
     raise SystemExit
 dem = Path(dem)
+last_dem_file.parent.mkdir(parents=True, exist_ok=True)
+last_dem_file.write_text(str(dem), encoding="utf-8")
 data = dem.parent / f"{dem.stem}_data"
 frames = sorted((int(p.stem) for p in data.glob("*.h5") if p.stem.isdigit()))
 if not frames:
@@ -653,12 +718,12 @@ if not output:
     raise SystemExit
 
 try:
-    positions, speeds, radii = [], [], []
+    positions, speeds, radii, kinds = [], [], [], {}  # kinds: particle type id -> (count, sum of scale³, diameter)
     with h5py.File(data / f"{frames[-1]}.h5", "r") as frame:
         timestep = next(iter(frame["TimestepData"].values()))
         time = float(timestep.attrs["time"])
         setup_index = int(timestep.attrs["creatordata index"])
-        for particle_type in timestep["ParticleTypes"].values():
+        for type_id, particle_type in timestep["ParticleTypes"].items():
             if "position" not in particle_type or not len(particle_type["position"]):
                 continue
             spheres = particle_type["spheres"][()]
@@ -667,20 +732,59 @@ try:
             positions.append(particle_type["position"][()])
             speeds.append(np.linalg.norm(particle_type["velocity"][()], axis=1))
             radii.append(type_radius * particle_type["scale"][()])
+            scales = particle_type["scale"][()]
+            kinds[type_id] = (len(scales), float((scales ** 3).sum()), 2 * type_radius)
         transforms = {name: group["global transform"][()] for name, group in timestep["GeometryGroups"].items()}
     if not positions:
         messagebox.showerror(TITLE, "O último frame não tem partículas.")
         raise SystemExit
 
-    coords, triangles, vertex_total = [], [], 0
+    coords, faces_by_material, vertex_total = [], {}, 0
     with h5py.File(data / f"{setup_index}.h5", "r") as setup:
-        for name, group in setup[f"CreatorData/{setup_index}/GeometryGroups"].items():
+        creator = setup[f"CreatorData/{setup_index}"]
+        flow = 0.0  # kg/s of the enabled mass generation factories
+        for name, group in creator["GeometryGroups"].items():
+            flow += sum(factory.attrs["creation rate"] for factory in group.get("Factories", {}).values()
+                        if factory.attrs["enabled"] and factory.attrs["is mass generation"])
             if "coords" not in group:
                 continue
             matrix = transforms.get(name, np.eye(4))
             coords.append(group["coords"][()] @ matrix[:3, :3].T + matrix[:3, 3])
-            triangles.append(group["triangle nodes"][()] + vertex_total)
+            material = group.attrs.get("material name", b"").decode() or "Sem material (virtual)"
+            faces, names = faces_by_material.setdefault(material, ([], []))
+            faces.append(group["triangle nodes"][()] + vertex_total)
+            names.append(group.attrs["name"].decode())
             vertex_total += len(coords[-1])
+
+        # Table with the particle materials of the frame and their contacts.
+        properties = {row["name"].decode(): row for row in creator["Materials"][()]}
+        number = lambda value: f"{value:g}".replace(".", ",")
+        particle_info = ""
+        for material in sorted({creator[f"ParticleTypes/{type_id}"].attrs["material name"].decode() for type_id in kinds}):
+            ids = [type_id for type_id in kinds if creator[f"ParticleTypes/{type_id}"].attrs["material name"].decode() == material]
+            total = sum(kinds[type_id][0] for type_id in ids)
+            mass = sum(creator[f"ParticleTypes/{type_id}"].attrs["raw mass"] * kinds[type_id][1] for type_id in ids)
+            diameters = " / ".join(number(round(1000 * kinds[type_id][2], 2)) for type_id in ids)
+            row = properties[material]
+            contacts = ""
+            for contact in creator["Interactions"][()]:
+                pair = contact["key"].decode().split("~")
+                if material in pair:
+                    other = pair[1] if pair[0] == material else pair[0]
+                    contacts += (f"<tr><td>{html.escape(other)}</td><td>{number(contact['restitution'])}</td>"
+                                 f"<td>{number(contact['staticFriction'])}</td><td>{number(contact['rollingFriction'])}</td></tr>")
+            particle_info += (f"<p><b>{html.escape(material)}</b><br>Diâmetro: {diameters} mm<br>"
+                              f"Densidade dos sólidos: {number(row['density'])} kg/m³<br>Poisson: {number(row['poisson'])}<br>"
+                              f"Módulo de cisalhamento: {number(round(row['shearMod'] / 1e6, 2))} MPa<br>"
+                              f"Massa no frame: {number(round(mass / 1000, 2))} t ({f'{total:,}'.replace(',', '.')} partículas)</p>"
+                              f"<table><tr><th>Contato com</th><th>Restituição</th><th>Atrito estático</th><th>Atrito de rolamento</th></tr>{contacts}</table>")
+        particle_info += f"<p>Vazão das fábricas: {number(round(flow * 3.6, 1))} t/h</p>"
+
+    triangles, groups, first = [], [], 0
+    for material, (faces, names) in sorted(faces_by_material.items()):
+        triangles += faces
+        groups.append({"material": material, "geometries": names, "first": first, "count": 3 * sum(map(len, faces))})
+        first += groups[-1]["count"]
 
     position = np.concatenate(positions)
     speed = np.concatenate(speeds)
@@ -695,6 +799,15 @@ try:
         for axis in range(3):
             morton |= (cells[:, axis].astype(np.uint64) >> np.uint64(bit) & np.uint64(1)) << np.uint64(3 * bit + axis)
     order = np.argsort(morton, kind="stable")
+    # Drop buried particles (their grid cell has all 6 neighbour cells occupied): invisible from outside.
+    grid = np.floor((position - origin) / (2.4 * np.median(radius))).astype(np.int64) + 1
+    shape = grid.max(0) + 2
+    keys = np.ravel_multi_index(grid.T, shape)
+    occupied = np.unique(keys)
+    inner = np.ones(len(occupied), bool)
+    for step in (1, shape[2], shape[1] * shape[2]):
+        inner &= np.isin(occupied + step, occupied) & np.isin(occupied - step, occupied)
+    order = order[~np.isin(keys[order], occupied[inner])]
     steps = np.diff(cells[order], axis=0, prepend=np.zeros((1, 3), "<u2"))  # uint16 wraps around
     speed_bytes = np.rint(speed[order] / max_speed * 255).astype("u1")
     columns = [part for axis in range(3) for part in (steps[:, axis].astype("u1"), (steps[:, axis] >> 8).astype("u1"))]
@@ -704,7 +817,7 @@ try:
     faces = np.concatenate(triangles) if triangles else np.zeros((0, 3))
     encode = lambda array: base64.b64encode(array.tobytes()).decode()
     payload = {
-        "count": len(position), "origin": origin.tolist(), "span": span.tolist(), "maxRadius": float(radius.max()),
+        "groups": groups, "count": len(order), "origin": origin.tolist(), "span": span.tolist(), "maxRadius": float(radius.max()),
         "maxSpeed": max_speed, "top": max(1, min(round(max_speed), 10)),  # rounded max of this frame, capped at 10 m/s
         "depth": float(np.linalg.norm(np.ptp(np.concatenate([mesh, position]), axis=0))) * 4,
         "particles": base64.b64encode(packed).decode(), "coords": encode(mesh.astype("<f4")), "triangles": encode(faces.astype("<u4")),
@@ -712,9 +825,31 @@ try:
     count = f"{len(position):,}".replace(",", ".")
     subtitle = f"t = {time:.2f} s".replace(".", ",") + f" · {count} partículas"
     page = (PAGE.replace("__TITLE__", html.escape(dem.stem)).replace("__SUBTITLE__", subtitle)
-            .replace("__DATA__", json.dumps(payload)))
+            .replace("__MATERIAL__", particle_info).replace("__DATA__", json.dumps(payload).replace("<", "\\u003c")))
     Path(output).write_text(page, encoding="utf-8")
 except Exception as error:
     messagebox.showerror(TITLE, f"Não foi possível criar a prévia:\n{error}")
     raise SystemExit
+
+# With two graphics cards, browsers use the integrated one, far slower for this page: offer the Windows setting.
+cards = 0
+with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}") as adapters:
+    for index in range(winreg.QueryInfoKey(adapters)[0]):
+        try:
+            with winreg.OpenKey(adapters, winreg.EnumKey(adapters, index)) as adapter:
+                cards += winreg.QueryValueEx(adapter, "MatchingDeviceId")[0].lower().startswith("pci\\")
+        except OSError:
+            pass  # not an adapter entry
+browser, size = ctypes.create_unicode_buffer(1024), ctypes.c_ulong(1024)
+if cards > 1 and ctypes.windll.shlwapi.AssocQueryStringW(0, 2, ".html", "open", browser, ctypes.byref(size)) == 0:  # 2: executable
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\DirectX\UserGpuPreferences") as preferences:
+        try:
+            current = winreg.QueryValueEx(preferences, browser.value)[0]
+        except FileNotFoundError:
+            current = ""
+        if "GpuPreference=2" not in current and messagebox.askyesno(TITLE,
+                f"Este computador tem duas placas de vídeo, e o navegador ({Path(browser.value).name}) não está configurado "
+                "para usar a mais rápida.\n\nConfigurar o Windows para usá-la (Alto desempenho)? Vale para tudo o que o "
+                "navegador abrir, gasta mais bateria e exige fechar e abrir o navegador."):
+            winreg.SetValueEx(preferences, browser.value, 0, winreg.REG_SZ, re.sub(r"GpuPreference=\d;", "", current) + "GpuPreference=2;")
 os.startfile(output)
