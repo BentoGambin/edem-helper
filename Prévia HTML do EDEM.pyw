@@ -1216,8 +1216,10 @@ def estimate(settings: tuple) -> str:
                      for name in ("coords", "triangle nodes") if name in group)
     size = len(PAGE) + meshes * 1.25 + len(chosen) * sum(sizes) / len(sizes)
     decimal = lambda value, places: f"{value:,.{places}f}".translate(str.maketrans(",.", ".,"))
-    return (f"Tamanho estimado: {decimal(size / 1e6, 0)} MB\n"
-            f"Frames: {len(chosen)}\n"
+    diameters = sorted({round(1000 * diameter, 2) for number in sample if sampled[number] for _, _, diameter in sampled[number]["kinds"].values()})
+    return (f"Diâmetro das partículas: {' / '.join(f'{diameter:g}'.replace('.', ',') for diameter in diameters)} mm\n"
+            f"Tamanho estimado do HTML: {decimal(size / 1e6, 0)} MB\n"
+            f"Número de Frames: {len(chosen)}\n"
             f"Partículas por frame: {decimal(sum(totals) / len(totals), 0)} ({decimal(sum(counts) / len(counts), 0)} gravadas)\n"
             f"Passo de posição: {decimal(max(steps), 2)} mm\n"
             f"Passo de velocidade: {decimal(VELOCITY_STEP, 4)} m/s\n"
@@ -1237,7 +1239,7 @@ for row, (label, value, choices) in enumerate((
         ("Resolução da posição", next(name for name, step in position_choices.items() if step == POSITION_STEP), position_choices),
         ("Bits para velocidade", next(name for name, bits in velocity_choices.items() if bits == VELOCITY_BITS), velocity_choices),
         ("Velocidade máxima registrada (m/s)", MAX_SPEED, None), ("Quadro completo a cada (frames)", KEYFRAME_INTERVAL, None),
-        ("Primeiro frame", frames[0], None), ("Último frame", frames[-1], None), ("Usar 1 a cada (frames)", 1, None))):
+        ("Primeiro frame", frames[0], None), ("Último frame", frames[-1], None), ("Usar 1 a cada N frames", 1, None))):
     ttk.Label(form, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=2)
     field = ttk.Combobox(form, values=list(choices), state="readonly", width=24) if choices else ttk.Entry(form, width=27)
     field.set(value) if choices else field.insert(0, str(value))
@@ -1245,6 +1247,7 @@ for row, (label, value, choices) in enumerate((
     fields.append(field)
 summary = ttk.Label(form, text="Coletando estimativa...", justify="left", width=52)
 summary.grid(row=len(fields), column=0, columnspan=2, sticky="w", pady=8)
+summary.bind("<Configure>", lambda event: summary.configure(wraplength=event.width))  # in real pixels, whatever the DPI
 export = ttk.Button(form, text="Exportar", state="disabled")
 export.grid(row=len(fields) + 1, column=1, sticky="e")
 
