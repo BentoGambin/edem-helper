@@ -1,5 +1,4 @@
 """Export the result frames of an EDEM project as a self-contained 3D HTML viewer with playback."""
-import base64
 import ctypes
 import gzip
 import html
@@ -316,7 +315,18 @@ const source = "<!DOCTYPE html>\n" + document.documentElement.outerHTML;  // tak
 const canvas = document.querySelector("canvas");
 const gl = canvas.getContext("webgl2", {alpha: false});
 if (!gl) document.body.textContent = "Este navegador não suporta WebGL2.";
-const bytes = text => Uint8Array.from(atob(text), letter => letter.charCodeAt(0));
+// Base85 (5 characters = 4 bytes), in Python's b85 alphabet with "." for "<": no "<" may show up inside a <script>.
+const DIGITS = new Uint8Array(128);
+[..."__ALPHABET__"].forEach((letter, value) => DIGITS[letter.charCodeAt(0)] = value);
+function bytes(text) {
+  const decoded = new Uint8Array(Math.floor(text.length * 4 / 5));
+  for (let start = 0, out = 0; start < text.length; start += 5) {
+    let value = 0;
+    for (let place = start; place < start + 5; place++) value = value * 85 + (place < text.length ? DIGITS[text.charCodeAt(place)] : 84);
+    for (let divisor = 16777216; divisor >= 1; divisor /= 256) decoded[out++] = value / divisor;  // past the end: ignored
+  }
+  return decoded;
+}
 
 // One row per equipment material: color and opacity of its meshes.
 const groups = DATA.groups.map(group => {
@@ -466,7 +476,7 @@ async function decode(index) {
     particles[8 * particle + 7] = Math.round(here.block[particle] * frame.maxRadius / maxRadius);
     if (state === 1) slot++;
   }
-  for (let particle = own, slot = kept; particle < count; particle++, slot++) {  // new ones: traced back from the next frame
+  for (let particle = own, slot = kept; particle < count; particle++, slot++) {  // created in the gap: traced back from the next frame
     for (let axis = 0; axis < 3; axis++) {
       const velocity = next.velocity[4 * slot + axis], end = position(next, following, slot, axis);
       words[4 * particle + axis] = Math.max(0, Math.min(65535, Math.round((end - (velocity - 128) * __VELOCITY_STEP__ * duration - frame.origin[axis]) / frame.span[axis] * 65535)));
@@ -1008,6 +1018,18 @@ if analyst.is_file():
 # by name, numbers inside it compared as numbers
 sensors.sort(key=lambda sensor: [int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", sensor["name"])])
 
+ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;.=>?@^_`{|}~"  # see bytes() in PAGE
+
+def encode(data: bytes) -> str:
+    """Base85 for the page, 7% smaller than base64. In numpy: base64.b85encode is slow Python."""
+    padding = -len(data) % 4
+    words = np.frombuffer(data + b"\0" * padding, ">u4").astype(np.uint32)
+    digits = np.empty((len(words), 5), "u1")
+    for place in range(4, -1, -1):
+        words, digits[:, place] = np.divmod(words, 85)
+    text = np.frombuffer(ALPHABET.encode(), "u1")[digits].tobytes()
+    return text[:len(text) - padding].decode()
+
 def read_frame(frame_number: int) -> dict | None:
     """One frame's particles, which of them are visible and where the equipment is."""
     positions, radii, kinds, velocities, identifiers, births = [], [], {}, [], [], []  # kinds: particle type id -> (count, sum of scale³, diameter)
@@ -1048,13 +1070,16 @@ def read_frame(frame_number: int) -> dict | None:
     grid = np.floor((position - position.min(0)) / (2.4 * np.median(radius))).astype(np.int64) + 1
     shape = grid.max(0) + 2
     keys = np.ravel_multi_index(grid.T, shape)
-    occupied, buried = np.sort(keys), np.ones(len(keys), bool)
+    by_key = np.argsort(keys)
+    occupied, hidden, buried = keys[by_key], np.ones(len(keys), bool), np.empty(len(keys), bool)
     for step in (1, shape[2], shape[1] * shape[2]):
-        for neighbour in (keys + step, keys - step):
-            buried &= occupied[np.minimum(np.searchsorted(occupied, neighbour), len(occupied) - 1)] == neighbour
+        for neighbour in (occupied + step, occupied - step):  # sorted: much faster to search
+            hidden &= occupied[np.minimum(np.searchsorted(occupied, neighbour), len(occupied) - 1)] == neighbour
+    buried[by_key] = hidden
+    sorter = np.argsort(identifier)
     visible = np.flatnonzero(~buried)
     return {"time": time, "setup_index": setup_index, "kinds": kinds, "transforms": transforms, "position": position,
-            "velocity": velocity, "radius": radius, "identifier": identifier, "birth": birth, "visible": visible, "passing": passing}
+            "velocity": velocity, "radius": radius, "identifier": identifier, "birth": birth, "visible": visible, "passing": passing, "sorter": sorter, "sorted": identifier[sorter]}
 
 def pack_frame(current: dict, following: dict | None, previous: dict | None) -> dict:
     """The page's data for one frame, its particles in their slots. Without "previous", all positions are stored whole."""
@@ -1075,20 +1100,22 @@ def pack_frame(current: dict, following: dict | None, previous: dict | None) -> 
         image = np.zeros((math.ceil(len(order) / width) * width, 3), "u1")
         image[:len(order)] = values
         file = io.BytesIO()
-        Image.fromarray(image.reshape(-1, width, 3)).save(file, "WEBP", lossless=True)
-        images[name] = base64.b64encode(file.getvalue()).decode()
+        Image.fromarray(image.reshape(-1, width, 3)).save(file, "WEBP", lossless=True, method=2)  # default 4: slower, same size
+        images[name] = encode(file.getvalue())
     block = [np.rint(radius / radius.max() * 255).astype("u1")]
     if following:
         continues = np.isin(identifier, following["identifier"][following["order"]])
         # 2: buried in both frames around the gap, so not drawn during it
         block.append(np.where(continues, 1, np.where(np.isin(order, current["visible"]), 0, 2)).astype("u1"))
-        born = following["birth"][following["order"][continues.sum():]] - current["time"]
+        new = following["order"][continues.sum():]
+        born = following["birth"][new] - current["time"]
         # never 0: a new particle stays hidden on the paused frame, where its position is only an estimate
-        block.append(np.clip(np.rint(born / (following["time"] - current["time"]) * 255), 1, 255).astype("u1"))
+        moment = np.clip(np.rint(born / (following["time"] - current["time"]) * 255), 1, 255)
+        block.append(np.where(np.isin(new, following["visible"]), moment, 255).astype("u1"))  # 255: buried, not drawn
     return {"time": current["time"], "total": len(current["position"]), "count": len(order), "origin": origin.tolist(),
             "span": span.tolist(), "maxRadius": float(radius.max()),
             "maxSpeed": min(float(np.linalg.norm(velocity, axis=1).max()) or 1.0, MAX_COLOR_SPEED), "delta": previous is not None, **images,
-            "block": base64.b64encode(gzip.compress(np.concatenate(block).tobytes(), 6)).decode()}
+            "block": encode(gzip.compress(np.concatenate(block).tobytes(), 6))}
 
 window = Toplevel(root)  # exporting all frames takes a while
 window.title(TITLE)
@@ -1101,21 +1128,35 @@ try:
     packed_frames, low, high, motions, passings = [], np.full(3, np.inf), np.full(3, -np.inf), [], []
     pool = ThreadPoolExecutor(WORKERS)  # numpy, gzip and WebP run outside Python's lock
     waiting, reads, jobs, current = deque(frames), deque(), [], None
-    previous = None
-    slots = shown = np.zeros(0, np.int64)  # ids of the previous frame: in stored order, and the visible ones
-    while waiting or reads:
+    previous = upcoming = None  # upcoming: read, waiting for the one after it
+    while waiting or reads or upcoming:
         while waiting and len(reads) < WORKERS:
             reads.append(pool.submit(read_frame, waiting.popleft()))
-        following = reads.popleft().result()
+        arrived = reads.popleft().result() if reads else None
+        if arrived or not (waiting or reads):  # frames without particles are skipped
+            following, upcoming = upcoming, arrived
+        else:
+            following = None
         if following:
             # A particle keeps its place in the order from frame to frame; new ones go to the end, neighbours together
-            # (Morton order). Stored: visible now, or in the previous frame (the page needs where those went).
-            identifier, position = following["identifier"], following["position"]
-            wanted = np.union1d(identifier[following["visible"]], shown[np.isin(shown, identifier)])
-            kept = slots[np.isin(slots, wanted)]
-            sorter = np.argsort(identifier)
-            rows = lambda ids: sorter[np.searchsorted(identifier, ids, sorter=sorter)]
-            added = rows(np.setdiff1d(wanted, kept))
+            # (Morton order). Stored: visible now, in the previous frame or in the next one (the page needs where those went
+            # and where these come from).
+            identifier, position, sorter, ids = (following[name] for name in ("identifier", "position", "sorter", "sorted"))
+            wanted, kept = np.zeros(len(ids), bool), np.zeros(0, np.int64)
+            wanted[following["visible"]] = True
+            for other in (current, upcoming):
+                if other:
+                    at = np.minimum(np.searchsorted(ids, other["sorted"]), len(ids) - 1)  # both sorted: fast
+                    row = np.empty(len(at), np.int64)  # here, of each particle of the other frame; -1: not here
+                    row[other["sorter"]] = np.where(ids[at] == other["sorted"], sorter[at], -1)
+                    seen = row[other["visible"]]
+                    wanted[seen[seen >= 0]] = True
+                    if other is current:
+                        kept = row[other["order"]]
+            kept = kept[kept >= 0]
+            kept = kept[wanted[kept]]
+            wanted[kept] = False
+            added = sorter[wanted[sorter]]  # new ones, by id
             cells = ((position[added] - position.min(0)) / (np.ptp(position, axis=0).max() or 1) * 65535).astype(np.uint64)
             morton = np.zeros(len(added), np.uint64)
             for axis in range(3):
@@ -1124,8 +1165,7 @@ try:
                                     (4, 0x10C30C30C30C30C3), (2, 0x1249249249249249)):
                     spread = (spread | spread << np.uint64(shift)) & np.uint64(mask)
                 morton |= spread << np.uint64(axis)
-            following["order"] = np.concatenate([rows(kept), added[np.argsort(morton, kind="stable")]])
-            slots, shown = identifier[following["order"]], identifier[following["visible"]]
+            following["order"] = np.concatenate([kept, added[np.argsort(morton, kind="stable")]])
             # Quantized here, as the next frame's prediction needs this frame's stored values.
             order = following["order"]
             following["origin"] = position[order].min(0)
@@ -1217,15 +1257,14 @@ try:
 
     mesh = np.concatenate(coords) if coords else np.zeros((0, 3))
     faces = np.concatenate(triangles) if triangles else np.zeros((0, 3))
-    encode = lambda array: base64.b64encode(array.tobytes()).decode()
     payload = {
         "groups": groups, "sensors": sensors, "moving": moving, "frames": packed_frames, "origin": low.tolist(), "span": np.maximum(high - low, 1e-9).tolist(),
         "top": max(1, round(top_speed)),  # rounded max of all frames, at most 15 m/s
         "depth": float(np.linalg.norm(np.ptp(np.concatenate([mesh, [low, high, *reached]]), axis=0))) * 4,
-        "coords": encode(mesh.astype("<f4")), "triangles": encode(faces.astype("<u4")),
+        "coords": encode(mesh.astype("<f4").tobytes()), "triangles": encode(faces.astype("<u4").tobytes()),
     }
     page = (PAGE.replace("__TITLE__", html.escape(dem.stem))
-            .replace("__MATERIAL__", particle_info)
+            .replace("__ALPHABET__", ALPHABET).replace("__MATERIAL__", particle_info)
             .replace("__VELOCITY_STEP__", str(VELOCITY_STEP)).replace("__MAX_COLOR_SPEED__", str(MAX_COLOR_SPEED))
             .replace("__PLAYBACK_FPS__", str(PLAYBACK_FPS)).replace("__EQUIPMENT_COLOR__", EQUIPMENT_COLOR)
             .replace("__EQUIPMENT_OPACITY__", str(EQUIPMENT_OPACITY)).replace("__DATA__", json.dumps(payload).replace("<", "\\u003c")))
