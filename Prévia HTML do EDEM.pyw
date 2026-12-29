@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import struct
 import winreg
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -34,6 +35,7 @@ summary{cursor:pointer}
 #bar{width:16px;height:220px;background:linear-gradient(to top,#00f,#0ff,#0f0,#ff0,#f00)}
 #ticks{display:flex;flex-direction:column;justify-content:space-between}
 .viewcube{top:0;right:0}
+#sensorReadings svg{display:block;width:220px;height:40px;border-bottom:1px solid #ccd}
 #save,#play,#noteOk,#noteCancel,#rate{display:inline-flex;align-items:center;justify-content:center;gap:6px;margin:4px 0;padding:6px 14px;border:0;border-radius:999px;cursor:pointer;color:#fff;font:600 13px "Segoe UI",sans-serif;background:linear-gradient(135deg,#8b929e,#525a66);box-shadow:0 2px 6px #4b556355;transition:transform .15s,box-shadow .15s,filter .15s}
 #save:hover,#play:hover,#noteOk:hover,#noteCancel:hover,#rate:hover{filter:brightness(1.1);transform:translateY(-1px);box-shadow:0 4px 12px #4b556366}
 #save:active,#play:active,#noteOk:active,#noteCancel:active,#rate:active{transform:translateY(1px);box-shadow:0 1px 3px #4b556355}
@@ -54,6 +56,7 @@ summary{cursor:pointer}
 </style></head><body>
 <canvas></canvas>
 <div id="info"><b>__TITLE__</b><br><span id="subtitle"></span><br><label><input type="checkbox" id="mesh" checked> Equipamentos</label>
+<div id="sensors"><label>Sensores <select id="sensorView"><option value="volume">Volume</option><option value="mesh">Malha</option><option value="">Ocultos</option></select></label><div id="sensorReadings"></div></div>
 <details><summary>Materiais dos equipamentos (cor e opacidade)</summary><div id="groups"></div></details>
 <details><summary>Material das partículas</summary>__MATERIAL__</details>
 <button id="save" title="Na primeira vez, selecione este mesmo arquivo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM7 3v6h8V3M7 21v-7h10v7"/></svg>Salvar notas</button>
@@ -373,9 +376,9 @@ void main() { pixel = vec4(color * 0.9, 1.0); }`);
 const meshProgram = program(`
 layout(location = 0) in vec3 position; out vec3 world;
 void main() { world = position; gl_Position = project(position); }`, `
-in vec3 world; out vec4 pixel; uniform vec3 back, tint; uniform float opacity;
+in vec3 world; out vec4 pixel; uniform vec3 back, tint; uniform float opacity; uniform bool wire;
 void main() {
-  float light = abs(dot(normalize(cross(dFdx(world), dFdy(world))), back));
+  float light = wire ? 0.57 : abs(dot(normalize(cross(dFdx(world), dFdy(world))), back));
   pixel = vec4(tint * (0.6 + 0.7 * light), opacity);
 }`);
 
@@ -435,6 +438,10 @@ async function show(index) {  // the latest request wins over late decodes
   const time = frame.time.toFixed(2).replace(".", ",") + " s";
   document.getElementById("clock").textContent = time;
   document.getElementById("subtitle").textContent = "t = " + time + " · " + frame.total.toLocaleString("pt-BR") + " partículas";
+  for (const sensor of sensors) {
+    sensor.label.textContent = sensor.name + ": " + sensor.flow[index].toLocaleString("pt-BR", {maximumFractionDigits: 1}) + " t/h";
+    for (const end of ["x1", "x2"]) sensor.cursor.setAttribute(end, sensor.across[index]);
+  }
   if (!pending) { pending = true; requestAnimationFrame(render); }  // not redraw(): that draws half the particles
 }
 let playing = 0, clock = 0, previous = 0, due = 0;  // due: earliest time of the next drawn step
@@ -488,6 +495,42 @@ gl.enableVertexAttribArray(0);
 gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
 const triangles = new Uint32Array(bytes(DATA.triangles).buffer);
 buffer(gl.ELEMENT_ARRAY_BUFFER, triangles);
+
+// EDEM's cylinder sensors: triangles for the volume, their edges for the mesh, and the mass flow of each frame.
+const sensorView = document.getElementById("sensorView");
+const sensors = DATA.sensors.map(sensor => {
+  const axis = sensor.end.map((value, index) => value - sensor.start[index]), length = Math.hypot(...axis);
+  const along = axis.map(value => value / length), helper = Math.abs(along[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const cross = (first, second) => [first[1] * second[2] - first[2] * second[1], first[2] * second[0] - first[0] * second[2], first[0] * second[1] - first[1] * second[0]];
+  let side = cross(along, helper);
+  side = side.map(value => value / Math.hypot(...side));
+  const other = cross(along, side), ends = [sensor.start, sensor.end], triangles = [], edges = [];
+  const rim = (end, step) => ends[end].map((value, index) => value + sensor.radius[end] *
+    (Math.cos(2 * Math.PI * step / sensor.segments) * side[index] + Math.sin(2 * Math.PI * step / sensor.segments) * other[index]));
+  for (let step = 0; step < sensor.segments; step++)
+    for (const corners of [[rim(0, step), rim(0, step + 1), rim(1, step)], [rim(1, step), rim(0, step + 1), rim(1, step + 1)],
+        [ends[0], rim(0, step + 1), rim(0, step)], [ends[1], rim(1, step), rim(1, step + 1)]]) {
+      triangles.push(...corners.flat());
+      edges.push(...[0, 1, 1, 2, 2, 0].flatMap(corner => corners[corner]));
+    }
+  const [volume, mesh] = [triangles, edges].map(points => {
+    const array = gl.createVertexArray();
+    gl.bindVertexArray(array);
+    buffer(gl.ARRAY_BUFFER, new Float32Array(points));
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    return {array, count: points.length / 3};
+  });
+  // reading and its history over the frames
+  const box = document.getElementById("sensorReadings").appendChild(document.createElement("div"));
+  const label = box.appendChild(document.createElement("div")), top = Math.max(...sensor.flow, 1e-9);
+  const first = DATA.frames[0].time, duration = DATA.frames.at(-1).time - first || 1;
+  const across = DATA.frames.map(frame => 220 * (frame.time - first) / duration);
+  box.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 220 40"><polyline fill="none" stroke="#d9730d" stroke-width="1.5" points="${
+    sensor.flow.map((value, index) => across[index] + "," + (39 - 37 * value / top)).join(" ")}"/><line y1="0" y2="40" stroke="#333"/></svg>`);
+  return {...sensor, volume, mesh, label, across, cursor: box.querySelector("line")};
+});
+if (!sensors.length) document.getElementById("sensors").remove();
 
 const low = DATA.origin, span = DATA.span;
 const center = low.map((value, axis) => value + span[axis] / 2);
@@ -584,6 +627,22 @@ function render() {
       gl.uniform3fv(at("tint"), [1, 3, 5].map(start => parseInt(group.color.value.slice(start, start + 2), 16) / 255));
       gl.drawElements(gl.TRIANGLES, group.count, gl.UNSIGNED_INT, 4 * group.first);
     }
+  }
+  if (sensors.length && sensorView.value) {
+    const wire = sensorView.value === "mesh";
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    at = uniforms(meshProgram);
+    gl.uniform1i(at("wire"), wire);
+    gl.uniform1f(at("opacity"), wire ? 0.8 : 0.3);
+    gl.uniform3f(at("tint"), 0.95, 0.55, 0.05);
+    for (const sensor of sensors) {
+      const shape = wire ? sensor.mesh : sensor.volume;
+      gl.bindVertexArray(shape.array);
+      gl.drawArrays(wire ? gl.LINES : gl.TRIANGLES, 0, shape.count);
+    }
+    gl.uniform1i(at("wire"), false);
   }
   for (const note of notes) {
     const offset = note.point.map((value, axis) => value - target[axis]);
@@ -796,6 +855,7 @@ canvas.addEventListener("wheel", event => {  // zoom keeping the point under the
   redraw();
 }, {passive: false});
 document.getElementById("mesh").addEventListener("input", redraw);
+sensorView.addEventListener("input", redraw);
 // Legend: the speed painted red, DATA.top until edited.
 const speedInput = document.getElementById("speedMax");
 let speedMax = DATA.top;
@@ -854,9 +914,29 @@ output = filedialog.asksaveasfilename(title="Salvar prévia como", initialdir=de
 if not output:
     raise SystemExit
 
+# Mass flow sensors from EDEM Analyst's setup file (undocumented: Qt stream, checked with EDEM 2026). Cylinders only.
+sensors, ignored = [], []
+analyst = dem.with_suffix(".ess")
+if analyst.is_file():
+    utf16 = lambda words: words.encode("utf-16-be")
+    for block in analyst.read_bytes().split(utf16("Primitive Mass Flow Sensor"))[1:]:
+        name = block[4:4 + int.from_bytes(block[:4], "big")].decode("utf-16-be")
+        shape = block.find(utf16("Cylinder"))
+        after = block.find(utf16("Q1: "), shape) - 4  # the sensor's first query follows the shape
+        if shape < 0 or after < 0:
+            ignored.append(name)
+            continue
+        *values, segments = struct.unpack(">8dI", block[after - 80:after - 12])
+        start, end, radius = np.array(values[:3]), np.array(values[3:6]), values[6:]
+        if not (3 <= segments <= 1000 and min(radius) > 0 and np.linalg.norm(end - start) > 0):
+            ignored.append(name)
+            continue
+        sensors.append({"name": name, "start": start.tolist(), "end": end.tolist(), "radius": radius, "segments": segments})
+
 def read_frame(frame_number: int) -> dict | None:
     """One frame's particles, which of them are visible and where the equipment is."""
     positions, speeds, radii, kinds, velocities, identifiers, births = [], [], [], {}, [], [], []  # kinds: particle type id -> (count, sum of scale³, diameter)
+    passing = [{} for _ in sensors]  # per sensor: particle type id -> sum of scale³ * speed along it / its length
     with h5py.File(data / f"{frame_number}.h5", "r") as frame:
         timestep = next(iter(frame["TimestepData"].values()))
         time = float(timestep.attrs["time"])
@@ -875,6 +955,15 @@ def read_frame(frame_number: int) -> dict | None:
             radii.append(type_radius * particle_type["scale"][()])
             scales = particle_type["scale"][()]
             kinds[type_id] = (len(scales), float((scales ** 3).sum()), 2 * type_radius)
+            for sensor, sums in zip(sensors, passing):
+                axis = np.subtract(sensor["end"], sensor["start"])
+                length = np.linalg.norm(axis)
+                axis /= length
+                offset = positions[-1] - sensor["start"]
+                along = offset @ axis
+                limit = sensor["radius"][0] + (sensor["radius"][1] - sensor["radius"][0]) * along / length
+                inside = (along >= 0) & (along <= length) & (np.linalg.norm(offset - along[:, None] * axis, axis=1) <= limit)
+                sums[type_id] = float((scales.ravel()[inside] ** 3 * (velocities[-1][inside] @ axis)).sum() / length)
         transforms = {name: group["global transform"][()] for name, group in timestep["GeometryGroups"].items()}
     if not positions:  # e.g. the initial state
         return None
@@ -892,7 +981,7 @@ def read_frame(frame_number: int) -> dict | None:
             buried &= occupied[np.minimum(np.searchsorted(occupied, neighbour), len(occupied) - 1)] == neighbour
     visible = np.flatnonzero(~buried)
     return {"time": time, "setup_index": setup_index, "kinds": kinds, "transforms": transforms, "position": position,
-            "velocity": velocity, "speed": speed, "radius": radius, "identifier": identifier, "birth": birth, "visible": visible}
+            "velocity": velocity, "speed": speed, "radius": radius, "identifier": identifier, "birth": birth, "visible": visible, "passing": passing}
 
 def pack_frame(current: dict, following: dict | None) -> dict:
     """The page's data for one frame: the stored particles and how they move until the next one."""
@@ -955,7 +1044,7 @@ progress.pack(padx=20, pady=20)
 window.protocol("WM_DELETE_WINDOW", lambda: os._exit(0))  # closing the window cancels
 
 try:
-    packed_frames, low, high, motions = [], np.full(3, np.inf), np.full(3, -np.inf), []
+    packed_frames, low, high, motions, passings = [], np.full(3, np.inf), np.full(3, -np.inf), [], []
     workers = min(8, os.cpu_count() or 1)  # each one holds a frame in memory
     pool = ThreadPoolExecutor(workers)  # numpy and gzip run outside Python's lock
     waiting, reads, jobs, current = deque(frames), deque(), [], None
@@ -970,6 +1059,7 @@ try:
                 jobs[-workers - 1].result()  # packing must not fall behind reading
             current = following
             motions.append(current["transforms"])
+            passings.append(current["passing"])
             low = np.minimum(low, current["position"].min(0))
             high = np.maximum(high, current["position"].max(0))
         progress["value"] = len(frames) - len(waiting) - len(reads)
@@ -1036,6 +1126,10 @@ try:
                               f"<table><tr><th>Contato com</th><th>Restituição</th><th>Atrito estático</th><th>Atrito de rolamento</th></tr>{contacts}</table>")
         particle_info += f"<p>Vazão das fábricas: {number(round(flow * 3.6, 1))} t/h</p>"
 
+        for number_of, sensor in enumerate(sensors):  # t/h
+            sensor["flow"] = [abs(sum(total * creator[f"ParticleTypes/{type_id}"].attrs["raw mass"]
+                                      for type_id, total in passing[number_of].items())) * 3.6 for passing in passings]
+
     triangles, groups, first = [], [], 0
     for material, (faces, names) in sorted(faces_by_material.items()):
         triangles += faces
@@ -1046,7 +1140,7 @@ try:
     faces = np.concatenate(triangles) if triangles else np.zeros((0, 3))
     encode = lambda array: base64.b64encode(array.tobytes()).decode()
     payload = {
-        "groups": groups, "moving": moving, "frames": packed_frames, "origin": low.tolist(), "span": np.maximum(high - low, 1e-9).tolist(),
+        "groups": groups, "sensors": sensors, "moving": moving, "frames": packed_frames, "origin": low.tolist(), "span": np.maximum(high - low, 1e-9).tolist(),
         "top": max(1, round(top_speed)),  # rounded max of all frames, at most 15 m/s
         "depth": float(np.linalg.norm(np.ptp(np.concatenate([mesh, [low, high, *reached]]), axis=0))) * 4,
         "coords": encode(mesh.astype("<f4")), "triangles": encode(faces.astype("<u4")),
@@ -1058,6 +1152,8 @@ except Exception as error:
     messagebox.showerror(TITLE, f"Não foi possível criar a prévia:\n{error}")
     raise SystemExit
 window.destroy()
+if ignored:
+    messagebox.showwarning(TITLE, "Sensores ignorados (só os cilíndricos são suportados):\n" + "\n".join(ignored))
 
 # With two graphics cards, browsers use the integrated one, far slower for this page: offer the Windows setting.
 cards = 0
