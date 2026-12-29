@@ -42,6 +42,8 @@ table{border-collapse:collapse;margin:4px 0}
 td,th{border:1px solid #ccd;padding:1px 6px;text-align:right;font-weight:normal}
 td:first-child,th:first-child{text-align:left}
 summary{cursor:pointer}
+details{margin-top:.7em}
+#sensorOpacity{width:90px;vertical-align:middle}
 #legend{top:12px;left:12px;display:flex;gap:8px;align-items:stretch}
 #bar{width:16px;height:220px;background:linear-gradient(to top,#00f,#0ff,#0f0,#ff0,#f00)}
 #ticks{display:flex;flex-direction:column;justify-content:space-between}
@@ -50,12 +52,12 @@ summary{cursor:pointer}
 .leader svg{position:absolute;left:0;top:-22px;overflow:visible;stroke:#333;fill:#333}
 .leader b{position:absolute;left:18px;top:-34px;min-width:16px;border:1px solid #333;border-radius:9px;background:#fff;text-align:center;font-size:11px;line-height:16px}
 #sensorReadings svg{display:block;width:220px;height:40px;border-bottom:1px solid #ccd}
-#save,#play,#noteOk,#noteCancel,#rate{display:inline-flex;align-items:center;justify-content:center;gap:6px;margin:4px 0;padding:6px 14px;border:0;border-radius:999px;cursor:pointer;color:#fff;font:600 13px "Segoe UI",sans-serif;background:linear-gradient(135deg,#8b929e,#525a66);box-shadow:0 2px 6px #4b556355;transition:transform .15s,box-shadow .15s,filter .15s}
+#save,#play,#noteOk,#noteCancel,#rate,#sensorView{display:inline-flex;align-items:center;justify-content:center;gap:6px;margin:4px 0;padding:6px 14px;border:0;border-radius:999px;cursor:pointer;color:#fff;font:600 13px "Segoe UI",sans-serif;background:linear-gradient(135deg,#8b929e,#525a66);box-shadow:0 2px 6px #4b556355;transition:transform .15s,box-shadow .15s,filter .15s}
 #save[hidden]{display:none}
-#save:hover,#play:hover,#noteOk:hover,#noteCancel:hover,#rate:hover{filter:brightness(1.1);transform:translateY(-1px);box-shadow:0 4px 12px #4b556366}
-#save:active,#play:active,#noteOk:active,#noteCancel:active,#rate:active{transform:translateY(1px);box-shadow:0 1px 3px #4b556355}
+#save:hover,#play:hover,#noteOk:hover,#noteCancel:hover,#rate:hover,#sensorView:hover{filter:brightness(1.1);transform:translateY(-1px);box-shadow:0 4px 12px #4b556366}
+#save:active,#play:active,#noteOk:active,#noteCancel:active,#rate:active,#sensorView:active{transform:translateY(1px);box-shadow:0 1px 3px #4b556355}
 #play{min-width:10em}
-#rate option{color:#222;background:#fff;font-weight:400}
+#rate option,#sensorView option{color:#222;background:#fff;font-weight:400}
 .note{position:absolute;transform:translate(10px,-50%);background:#fff8c4;border:1px solid #333;border-radius:3px;padding:2px 6px;color:#000;font:12px monospace;white-space:pre;cursor:pointer}
 .note::before{content:'';position:absolute;left:-13px;top:50%;width:6px;height:6px;margin-top:-3px;border-radius:50%;background:#333}
 #menu,#noteEditor{position:absolute;z-index:6;background:#fff;border:1px solid #d9dde5;border-radius:6px;box-shadow:0 4px 14px #0006}
@@ -70,7 +72,7 @@ summary{cursor:pointer}
 </style></head><body>
 <canvas></canvas>
 <div id="info"><b>__TITLE__</b><br><span id="subtitle"></span><br><label><input type="checkbox" id="mesh" checked> Equipamentos</label>
-<details id="sensors"><summary>Sensores</summary><label>Exibir <select id="sensorView"><option value="volume">Volume</option><option value="mesh">Malha</option><option value="">Ocultos</option></select></label><div id="sensorReadings"></div></details>
+<details id="sensors"><summary>Sensores</summary><label>Exibir <select id="sensorView"><option value="volume">Volume</option><option value="mesh">Malha</option><option value="">Ocultos</option></select></label> <input type="range" id="sensorOpacity" min="0" max="100" value="30" title="Opacidade dos sensores"><div id="sensorReadings"></div></details>
 <details><summary>Materiais dos equipamentos (cor e opacidade)</summary><div id="groups"></div></details>
 <details><summary>Material das partículas</summary>__MATERIAL__</details>
 <button id="save" title="Na primeira vez, selecione este mesmo arquivo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM7 3v6h8V3M7 21v-7h10v7"/></svg>Salvar notas</button>
@@ -719,7 +721,7 @@ function render() {
     gl.depthMask(false);
     at = uniforms(meshProgram);
     gl.uniform1i(at("wire"), wire);
-    gl.uniform1f(at("opacity"), wire ? 0.8 : 0.3);
+    gl.uniform1f(at("opacity"), document.getElementById("sensorOpacity").value / 100);
     gl.uniform3f(at("tint"), 0.95, 0.55, 0.05);
     for (const sensor of sensors) {
       const shape = wire ? sensor.mesh : sensor.volume;
@@ -942,7 +944,11 @@ canvas.addEventListener("wheel", event => {  // zoom keeping the point under the
   redraw();
 }, {passive: false});
 document.getElementById("mesh").addEventListener("input", redraw);
-sensorView.addEventListener("input", redraw);
+sensorView.addEventListener("input", () => {  // the mesh lines need more opacity than the volume
+  document.getElementById("sensorOpacity").value = sensorView.value === "mesh" ? 80 : 30;
+  redraw();
+});
+document.getElementById("sensorOpacity").addEventListener("input", redraw);
 // Legend: the speed painted red, DATA.top until edited.
 const speedInput = document.getElementById("speedMax");
 let speedMax = DATA.top;
