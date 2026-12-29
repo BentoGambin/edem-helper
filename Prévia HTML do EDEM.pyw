@@ -11,17 +11,18 @@ import struct
 import winreg
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 from pathlib import Path
 from tkinter import PhotoImage, Tk, Toplevel, filedialog, messagebox, ttk
 
 TITLE = "Prévia HTML do EDEM"
 
-# Settings
-POSITION_STEP = 0.5  # precision of the stored positions, as a fraction of the smallest particle radius; smaller: bigger file
-VELOCITY_STEP = 0.12  # m/s; stored up to 127 steps (15 m/s), faster particles move in a straight line; smaller: bigger file
+# Settings (the first four are the defaults of the export window)
+POSITION_STEP = 0.25  # precision of the stored positions, as a fraction of the smallest particle radius; smaller: bigger file
+VELOCITY_BITS = 8  # per velocity component, the step being the top speed over the levels; more: bigger file
 KEYFRAME_INTERVAL = 10  # frames between full position images; larger: smaller file, slower jumps in the timeline
-MAX_COLOR_SPEED = 15  # m/s; highest speed the colour legend goes to
-PLAYBACK_FPS = 45  # most particle updates per second while playing
+MAX_SPEED = 15  # m/s; highest recorded (faster particles move in a straight line) and top of the colour legend
+PLAYBACK_FPS = 45  # initial, in the page: most particle updates per second while playing
 EQUIPMENT_COLOR = "#999999"  # initial, per material, in the page
 EQUIPMENT_OPACITY = 22  # initial, in %
 WORKERS = min(8, os.cpu_count() or 1)  # frames processed at once, each one held in memory
@@ -32,8 +33,8 @@ PAGE = r"""<!DOCTYPE html>
 <style>
 html,body{margin:0;height:100%;overflow:hidden;font:13px "Segoe UI",sans-serif;background:#f4f5f7;color:#222}
 canvas{display:block;width:100%;height:100%;touch-action:none}
-#info,#legend{position:absolute;left:12px;background:#fffc;border:1px solid #ccd;border-radius:6px;padding:8px 12px}
-#info{top:12px;max-height:calc(100% - 340px);overflow:auto}
+#info,#legend{position:absolute;background:#fffc;border:1px solid #ccd;border-radius:6px;padding:8px 12px}
+#info{top:12px;right:12px;max-height:calc(100% - 250px);overflow:auto}
 .group{display:flex;align-items:center;gap:6px;margin:4px 0}
 .group span{flex:1}
 .group input[type=range]{width:90px}
@@ -41,20 +42,20 @@ table{border-collapse:collapse;margin:4px 0}
 td,th{border:1px solid #ccd;padding:1px 6px;text-align:right;font-weight:normal}
 td:first-child,th:first-child{text-align:left}
 summary{cursor:pointer}
-#legend{bottom:12px;display:flex;gap:8px;align-items:stretch}
+#legend{top:12px;left:12px;display:flex;gap:8px;align-items:stretch}
 #bar{width:16px;height:220px;background:linear-gradient(to top,#00f,#0ff,#0f0,#ff0,#f00)}
 #ticks{display:flex;flex-direction:column;justify-content:space-between}
-.viewcube{top:0;right:0}
+.viewcube{right:0;bottom:0}
 .leader{position:absolute;pointer-events:none}
 .leader svg{position:absolute;left:0;top:-22px;overflow:visible;stroke:#333;fill:#333}
 .leader b{position:absolute;left:18px;top:-34px;min-width:16px;border:1px solid #333;border-radius:9px;background:#fff;text-align:center;font-size:11px;line-height:16px}
 #sensorReadings svg{display:block;width:220px;height:40px;border-bottom:1px solid #ccd}
 #save,#play,#noteOk,#noteCancel,#rate{display:inline-flex;align-items:center;justify-content:center;gap:6px;margin:4px 0;padding:6px 14px;border:0;border-radius:999px;cursor:pointer;color:#fff;font:600 13px "Segoe UI",sans-serif;background:linear-gradient(135deg,#8b929e,#525a66);box-shadow:0 2px 6px #4b556355;transition:transform .15s,box-shadow .15s,filter .15s}
+#save[hidden]{display:none}
 #save:hover,#play:hover,#noteOk:hover,#noteCancel:hover,#rate:hover{filter:brightness(1.1);transform:translateY(-1px);box-shadow:0 4px 12px #4b556366}
 #save:active,#play:active,#noteOk:active,#noteCancel:active,#rate:active{transform:translateY(1px);box-shadow:0 1px 3px #4b556355}
 #play{min-width:10em}
 #rate option{color:#222;background:#fff;font-weight:400}
-#hint{position:absolute;right:12px;bottom:10px;font-size:11px;color:#6f7683;text-shadow:0 0 3px #f4f5f7,0 0 3px #f4f5f7,0 0 3px #f4f5f7;text-align:right;pointer-events:none}
 .note{position:absolute;transform:translate(10px,-50%);background:#fff8c4;border:1px solid #333;border-radius:3px;padding:2px 6px;color:#000;font:12px monospace;white-space:pre;cursor:pointer}
 .note::before{content:'';position:absolute;left:-13px;top:50%;width:6px;height:6px;margin-top:-3px;border-radius:50%;background:#333}
 #menu,#noteEditor{position:absolute;z-index:6;background:#fff;border:1px solid #d9dde5;border-radius:6px;box-shadow:0 4px 14px #0006}
@@ -63,18 +64,18 @@ summary{cursor:pointer}
 #menu button:hover{background:#e1e6ef}
 #noteEditor{top:30%;left:50%;transform:translateX(-50%);padding:8px}
 #noteEditor textarea{display:block;width:20em;margin-bottom:6px;font:inherit}
-#player{position:absolute;left:50%;bottom:50px;transform:translateX(-50%);display:flex;gap:8px;align-items:center;background:#fffc;border:1px solid #ccd;border-radius:6px;padding:6px 10px;white-space:nowrap}
+#player{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);display:flex;gap:8px;align-items:center;background:#fffc;border:1px solid #ccd;border-radius:6px;padding:6px 10px;white-space:nowrap}
 #slider{width:35vw}
 #clock{min-width:5em;text-align:right}
 </style></head><body>
 <canvas></canvas>
 <div id="info"><b>__TITLE__</b><br><span id="subtitle"></span><br><label><input type="checkbox" id="mesh" checked> Equipamentos</label>
-<div id="sensors"><label>Sensores <select id="sensorView"><option value="volume">Volume</option><option value="mesh">Malha</option><option value="">Ocultos</option></select></label><div id="sensorReadings"></div></div>
+<details id="sensors"><summary>Sensores</summary><label>Exibir <select id="sensorView"><option value="volume">Volume</option><option value="mesh">Malha</option><option value="">Ocultos</option></select></label><div id="sensorReadings"></div></details>
 <details><summary>Materiais dos equipamentos (cor e opacidade)</summary><div id="groups"></div></details>
 <details><summary>Material das partículas</summary>__MATERIAL__</details>
 <button id="save" title="Na primeira vez, selecione este mesmo arquivo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM7 3v6h8V3M7 21v-7h10v7"/></svg>Salvar notas</button>
+<label style="display:block">Atualizações por segundo <input id="fps" type="number" min="1" max="240" value="__PLAYBACK_FPS__" style="width:4em" title="Máximo de atualizações das partículas por segundo na reprodução"></label>
 </div>
-<div id="hint">Arrastar: girar · Roda: zoom · Botão direito: arrastar move, clicar no equipamento anota<br>Clique numa nota para editar (vazio apaga)</div>
 <div id="legend"><div>Velocidade (m/s)<br><label>Máx. <input id="speedMax" inputmode="decimal" size="4" title="Velocidade da cor vermelha"></label><div style="display:flex;gap:8px;margin-top:6px"><div id="bar"></div><div id="ticks"></div></div></div></div>
 <div id="player"><button id="play">▶ Reproduzir</button><input type="range" id="slider" min="0" step="1"><span id="clock"></span>
 <select id="rate" title="Velocidade da reprodução"><option value="0.1">0,1×</option><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="1" selected>1×</option></select></div>
@@ -368,19 +369,19 @@ function program(vertex, fragment) {
 
 const particleVertex = `
 layout(location = 0) in vec3 position; layout(location = 1) in vec2 marks; layout(location = 2) in vec3 travel;
-layout(location = 3) in vec3 startByte; layout(location = 4) in vec3 endByte;
+layout(location = 3) in vec3 startLevel; layout(location = 4) in vec3 endLevel;
 uniform float fraction, duration; uniform vec3 boxLow, boxHigh;
 uniform vec3 origin, span; uniform float maxRadius, speedMax, canvasHeight, grow;
 out vec3 color;
 void main() {
   // cubic path: from the position and velocity of this frame to those of the next one
   vec3 start = origin + position * span, move = travel * 0.0005;
-  vec3 startVelocity = (startByte - 128.0) * __VELOCITY_STEP__, endVelocity = (endByte - 128.0) * __VELOCITY_STEP__;
+  vec3 startVelocity = (startLevel - 128.0) * __VELOCITY_STEP__, endVelocity = (endLevel - 128.0) * __VELOCITY_STEP__;
   vec3 line = start + move * fraction;
   float rest = 1.0 - fraction;
   vec3 point = start + move * fraction * fraction * (3.0 - 2.0 * fraction) + duration * fraction * rest * (startVelocity * rest - endVelocity * fraction);
   // a velocity beyond the stored range would bend the curve wrongly: straight line
-  if (any(equal(abs(startByte - 128.0), vec3(127.0))) || any(equal(abs(endByte - 128.0), vec3(127.0)))) point = line;
+  if (any(greaterThanEqual(abs(startLevel - 128.0), vec3(__VELOCITY_LIMIT__.0))) || any(greaterThanEqual(abs(endLevel - 128.0), vec3(__VELOCITY_LIMIT__.0)))) point = line;
   gl_Position = project(point);
   gl_PointSize = max(1.0, grow * marks.y * maxRadius * canvasHeight / halfHeight);
   float level = clamp(mix(length(startVelocity), length(endVelocity), fraction) / speedMax, 0.0, 1.0) * 4.0;
@@ -415,7 +416,7 @@ function buffer(target, data) {
   gl.bufferData(target, data, gl.STATIC_DRAW);
 }
 // Each frame: lossless WebPs, one pixel per particle (R, G, B = x, y, z): high and low bytes of the uint16 position, and the
-// velocity (steps around 128). Unless the frame is a full one, the position of a particle that continues is stored as the
+// velocity (int16 steps around 128, also in two images: the high one is blank up to 127 steps). Unless the frame is a full one, the position of a particle that continues is stored as the
 // difference (zigzag) from where the previous frame's position and both velocities put it. A gzipped block has, per particle, the radius and what happens in the next frame
 // (0 leaves, 1 continues, 2 hidden until then), and the moment of appearance of the next frame's new particles. The ones
 // that continue come first there, in the same order.
@@ -428,13 +429,14 @@ async function pixels(text) {  // RGBA bytes, exactly as stored
 const unpacked = [];
 const unpack = index => unpacked[index] ??= (async () => {
   const frame = DATA.frames[index], before = DATA.frames[index - 1];
-  const [[high, low, velocity, block], previous] = await Promise.all([Promise.all([
-    ...["high", "low", "velocity"].map(name => pixels(frame[name])),
+  const [[high, low, velocityLow, velocityHigh, block], previous] = await Promise.all([Promise.all([
+    ...["high", "low", "velocity", "velocityHigh"].map(name => pixels(frame[name])),
     new Response(new Blob([bytes(frame.block)]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer().then(data => new Uint8Array(data))
   ]), frame.delta && unpack(index - 1)]);
   const words = new Uint16Array(3 * frame.count);  // the assignments below wrap around 65536, as the export expects
   for (let particle = 0; particle < frame.count; particle++)
     for (let axis = 0; axis < 3; axis++) words[3 * particle + axis] = 256 * high[4 * particle + axis] + low[4 * particle + axis];
+  const velocity = Int16Array.from(velocityLow, (value, at) => value + 256 * velocityHigh[at]);  // wraps to negative
   if (previous) {
     const duration = frame.time - before.time;
     for (let from = 0, slot = 0; from < before.count; from++) {
@@ -451,7 +453,7 @@ const unpack = index => unpacked[index] ??= (async () => {
   return {words, velocity, block};
 })();
 // The particles drawn from one frame until the next: 8 bytes (uint16 x, y, z, uint8 appearance, radius) and 12 bytes
-// (int16 travel in 0.5 mm, uint8 velocity here and there) each.
+// (int16 travel in 0.5 mm, int16 velocity here and there, 18 bytes) each.
 async function decode(index) {
   const frame = DATA.frames[index], following = DATA.frames[index + 1];
   const [here, next] = await Promise.all([unpack(index), following && unpack(index + 1)]);
@@ -461,16 +463,16 @@ async function decode(index) {
   const count = own + (following ? following.count - kept : 0);
   const maxRadius = Math.max(frame.maxRadius, following?.maxRadius ?? 0);
   const particles = new Uint8Array(8 * count), words = new Uint16Array(particles.buffer);
-  const motion = new Uint8Array(12 * count), travel = new Int16Array(motion.buffer);
+  const motion = new Int16Array(9 * count);
   const position = (stored, of, slot, axis) => of.origin[axis] + stored.words[3 * slot + axis] * of.span[axis] / 65535;
   for (let particle = 0, slot = 0; particle < own; particle++) {
     const state = following ? here.block[own + particle] : 0;
     for (let axis = 0; axis < 3; axis++) {
       const velocity = here.velocity[4 * particle + axis];
       words[4 * particle + axis] = here.words[3 * particle + axis];
-      travel[6 * particle + axis] = Math.round((state === 1 ? position(next, following, slot, axis) - position(here, frame, particle, axis) : (velocity - 128) * __VELOCITY_STEP__ * duration) / 0.0005);
-      motion[12 * particle + 6 + axis] = velocity;
-      motion[12 * particle + 9 + axis] = state === 1 ? next.velocity[4 * slot + axis] : velocity;
+      motion[9 * particle + axis] = Math.round((state === 1 ? position(next, following, slot, axis) - position(here, frame, particle, axis) : (velocity - 128) * __VELOCITY_STEP__ * duration) / 0.0005);
+      motion[9 * particle + 3 + axis] = velocity;
+      motion[9 * particle + 6 + axis] = state === 1 ? next.velocity[4 * slot + axis] : velocity;
     }
     particles[8 * particle + 6] = state === 2 ? 255 : 0;
     particles[8 * particle + 7] = Math.round(here.block[particle] * frame.maxRadius / maxRadius);
@@ -480,8 +482,8 @@ async function decode(index) {
     for (let axis = 0; axis < 3; axis++) {
       const velocity = next.velocity[4 * slot + axis], end = position(next, following, slot, axis);
       words[4 * particle + axis] = Math.max(0, Math.min(65535, Math.round((end - (velocity - 128) * __VELOCITY_STEP__ * duration - frame.origin[axis]) / frame.span[axis] * 65535)));
-      travel[6 * particle + axis] = Math.round((end - frame.origin[axis] - words[4 * particle + axis] * frame.span[axis] / 65535) / 0.0005);
-      motion[12 * particle + 6 + axis] = motion[12 * particle + 9 + axis] = velocity;
+      motion[9 * particle + axis] = Math.round((end - frame.origin[axis] - words[4 * particle + axis] * frame.span[axis] / 65535) / 0.0005);
+      motion[9 * particle + 3 + axis] = motion[9 * particle + 6 + axis] = velocity;
     }
     particles[8 * particle + 6] = here.block[2 * own + slot - kept];
     particles[8 * particle + 7] = Math.round(next.block[slot] * following.maxRadius / maxRadius);
@@ -528,7 +530,8 @@ function play(now) {
     let index = last;
     while (index && DATA.frames[index].time > clock + 1e-6) index--;
     if (now >= due) {  // particle flow capped
-      due = Math.max(due, now - 1000 / __PLAYBACK_FPS__) + 1000 / __PLAYBACK_FPS__;
+      const interval = 1000 / (Number(document.getElementById("fps").value) || __PLAYBACK_FPS__);
+      due = Math.max(due, now - interval) + interval;
       if (index !== wanted) show(index);
       else {  // between saved frames: move the particles toward their next position
         const next = index < last ? DATA.frames[index + 1].time - DATA.frames[index].time : step;
@@ -686,9 +689,9 @@ function render() {
   gl.vertexAttribPointer(0, 3, gl.UNSIGNED_SHORT, true, 8 * every, 0);
   gl.vertexAttribPointer(1, 2, gl.UNSIGNED_BYTE, true, 8 * every, 6);
   gl.bindBuffer(gl.ARRAY_BUFFER, current.motionBuffer);
-  gl.vertexAttribPointer(2, 3, gl.SHORT, false, 12 * every, 0);
-  gl.vertexAttribPointer(3, 3, gl.UNSIGNED_BYTE, false, 12 * every, 6);
-  gl.vertexAttribPointer(4, 3, gl.UNSIGNED_BYTE, false, 12 * every, 9);
+  gl.vertexAttribPointer(2, 3, gl.SHORT, false, 18 * every, 0);
+  gl.vertexAttribPointer(3, 3, gl.SHORT, false, 18 * every, 6);
+  gl.vertexAttribPointer(4, 3, gl.SHORT, false, 18 * every, 12);
   gl.uniform1f(at("duration"), current.until ? current.until - current.time : 0);
   gl.uniform3fv(at("boxLow"), DATA.origin.map(value => value - 0.01));  // 1 cm: the position rounding
   gl.uniform3fv(at("boxHigh"), DATA.origin.map((value, axis) => value + DATA.span[axis] + 0.01));
@@ -731,6 +734,7 @@ function render() {
     element.style.left = (dot(offset, right) / (halfHeight * canvas.width / canvas.height) + 1) / 2 * canvas.clientWidth + "px";
     element.style.top = (1 - dot(offset, up) / halfHeight) / 2 * canvas.clientHeight + "px";
   }
+  saveButton.hidden = !notes.length && !unsaved;
   cube.update();
 }
 let moving = false, settle;  // "moving" lasts until 200 ms without a redraw
@@ -772,7 +776,7 @@ function orbit(yaw, pitch) {
 
 // Notes: {point: [x, y, z], text}, stored in the #notes script so that they travel with the file.
 const notes = JSON.parse(document.getElementById("notes").textContent);
-let unsaved = false, confirmNote;
+let unsaved = false, confirmNote, saveButton = document.getElementById("save");
 const editor = document.getElementById("noteEditor"), area = editor.querySelector("textarea"), menu = document.getElementById("menu");
 function editNote(text, confirmText) {  // in-page editor: prompt() does not work in embedded viewers (Teams)
   confirmNote = confirmText;
@@ -880,7 +884,7 @@ const settled = request => new Promise((resolve, reject) => {
   request.onsuccess = () => resolve(request.result);
   request.onerror = () => reject(request.error);
 });
-document.getElementById("save").addEventListener("click", async () => {
+saveButton.addEventListener("click", async () => {
   if (!window.showOpenFilePicker) return alert("Para salvar as notas, abra o HTML no Chrome ou no Edge.");
   const json = JSON.stringify(notes.map(({point, text}) => ({point, text}))).replace(/</g, "\\u003c");
   const page = source.replace(/(<script type="application\/json" id="notes">)[\s\S]*?(<\/script>)/, (match, open, close) => open + json + close);
@@ -903,6 +907,7 @@ document.getElementById("save").addEventListener("click", async () => {
     await writer.write(page);
     await writer.close();
     unsaved = false;
+    redraw();
     alert("Notas salvas.");
   } catch (error) {
     if (error.name !== "AbortError") alert("Não foi possível salvar: " + error.message);
@@ -951,7 +956,7 @@ speedInput.addEventListener("change", () => {
 });
 speedInput.dispatchEvent(new Event("change"));
 // Embedded (Teams): no file picker nor download.
-if (window.self !== window.top) document.getElementById("save").replaceWith("Para salvar as notas, abra o HTML no navegador.");
+if (window.self !== window.top) saveButton.replaceWith(saveButton = Object.assign(document.createElement("div"), {textContent: "Para salvar as notas, abra o HTML no navegador."}));
 
 orbit(0.6, -0.4);
 show(wanted).then(async () => { for (let index = 0; index < DATA.frames.length; index++) await load(index); });
@@ -991,10 +996,6 @@ data = dem.parent / f"{dem.stem}_data"
 frames = sorted((int(p.stem) for p in data.glob("*.h5") if p.stem.isdigit()))
 if not frames:
     messagebox.showerror(TITLE, f"Nenhum resultado encontrado em:\n{data}")
-    raise SystemExit
-output = filedialog.asksaveasfilename(title="Salvar prévia como", initialdir=dem.parent, initialfile=f"{dem.stem}.html",
-                                      defaultextension=".html", filetypes=[("Página HTML", "*.html")])
-if not output:
     raise SystemExit
 
 # Mass flow sensors from EDEM Analyst's setup file (undocumented: Qt stream, checked with EDEM 2026). Cylinders only.
@@ -1096,7 +1097,7 @@ def pack_frame(current: dict, following: dict | None, previous: dict | None) -> 
         cells[:count] = np.where(difference >= 0, 2 * difference, -2 * difference - 1)  # zigzag: small numbers for both signs
     width = math.isqrt(len(order) - 1) + 1
     images = {}
-    for name, values in (("high", cells >> 8), ("low", cells & 255), ("velocity", levels)):
+    for name, values in (("high", cells >> 8), ("low", cells & 255), ("velocity", levels & 255), ("velocityHigh", levels >> 8 & 255)):
         image = np.zeros((math.ceil(len(order) / width) * width, 3), "u1")
         image[:len(order)] = values
         file = io.BytesIO()
@@ -1114,8 +1115,183 @@ def pack_frame(current: dict, following: dict | None, previous: dict | None) -> 
         block.append(np.where(np.isin(new, following["visible"]), moment, 255).astype("u1"))  # 255: buried, not drawn
     return {"time": current["time"], "total": len(current["position"]), "count": len(order), "origin": origin.tolist(),
             "span": span.tolist(), "maxRadius": float(radius.max()),
-            "maxSpeed": min(float(np.linalg.norm(velocity, axis=1).max()) or 1.0, MAX_COLOR_SPEED), "delta": previous is not None, **images,
+            "maxSpeed": min(float(np.linalg.norm(velocity, axis=1).max()) or 1.0, MAX_SPEED), "delta": previous is not None, **images,
             "block": encode(gzip.compress(np.concatenate(block).tobytes(), 6))}
+
+def order_frame(current: dict | None, following: dict, upcoming: dict | None) -> None:
+    """Gives "following" its particle slots and quantized values, from the frames before and after it."""
+    # A particle keeps its place in the order from frame to frame; new ones go to the end, neighbours together
+    # (Morton order). Stored: visible now, in the previous frame or in the next one (the page needs where those went
+    # and where these come from).
+    identifier, position, sorter, ids = (following[name] for name in ("identifier", "position", "sorter", "sorted"))
+    wanted, kept = np.zeros(len(ids), bool), np.zeros(0, np.int64)
+    wanted[following["visible"]] = True
+    for other in (current, upcoming):
+        if other:
+            at = np.minimum(np.searchsorted(ids, other["sorted"]), len(ids) - 1)  # both sorted: fast
+            row = np.empty(len(at), np.int64)  # here, of each particle of the other frame; -1: not here
+            row[other["sorter"]] = np.where(ids[at] == other["sorted"], sorter[at], -1)
+            seen = row[other["visible"]]
+            wanted[seen[seen >= 0]] = True
+            if other is current:
+                kept = row[other["order"]]
+    kept = kept[kept >= 0]
+    kept = kept[wanted[kept]]
+    wanted[kept] = False
+    added = sorter[wanted[sorter]]  # new ones, by id
+    cells = ((position[added] - position.min(0)) / (np.ptp(position, axis=0).max() or 1) * 65535).astype(np.uint64)
+    morton = np.zeros(len(added), np.uint64)
+    for axis in range(3):
+        spread = cells[:, axis]
+        for shift, mask in ((32, 0x1F00000000FFFF), (16, 0x1F0000FF0000FF), (8, 0x100F00F00F00F00F),
+                            (4, 0x10C30C30C30C30C3), (2, 0x1249249249249249)):
+            spread = (spread | spread << np.uint64(shift)) & np.uint64(mask)
+        morton |= spread << np.uint64(axis)
+    order = following["order"] = np.concatenate([kept, added[np.argsort(morton, kind="stable")]])
+    # Quantized here, as the next frame's prediction needs this frame's stored values.
+    following["origin"] = position[order].min(0)
+    following["span"] = np.full(3, max(65535 * following["radius"][order].min() * POSITION_STEP, np.ptp(position[order], axis=0).max()))
+    following["cells"] = np.rint((position[order] - following["origin"]) / following["span"] * 65535).astype("<u2")
+    following["levels"] = (np.clip(np.rint(following["velocity"][order] / VELOCITY_STEP), -velocity_limit, velocity_limit) + 128).astype("<i2")
+
+@cache
+def peak_speed(number: int) -> tuple[float, float]:
+    """99.5th percentile and maximum of a frame's particle speeds, reading only the velocities."""
+    with h5py.File(data / f"{number}.h5", "r") as frame:
+        types = next(iter(frame["TimestepData"].values()))["ParticleTypes"].values()
+        speeds = [np.linalg.norm(t["velocity"][()], axis=1) for t in types if "velocity" in t and len(t["velocity"])]
+    if not speeds:
+        return 0.0, 0.0
+    speeds = np.concatenate(speeds)
+    return float(np.percentile(speeds, 99.5)), float(speeds.max())
+
+def set_velocity_scale(chosen: list, bits: int, ceiling: float) -> None:
+    """Lowers the top speed to the chosen frames' fastest particle, so that the same bits give a finer step. If that is
+    2 m/s or more above their 99.5th percentile (strays falling through gaps), to the percentile plus 0.5 m/s."""
+    global MAX_SPEED, VELOCITY_STEP, velocity_limit
+    usual, fastest = map(max, zip(*map(peak_speed, chosen)))
+    if fastest - usual >= 2:
+        fastest = usual + 0.5
+    MAX_SPEED = min(ceiling, math.ceil(10 * fastest) / 10) if fastest else ceiling
+    velocity_limit = min(2 ** (bits - 1) - 1, 32639)  # stored + 128 in an int16
+    VELOCITY_STEP = MAX_SPEED / (velocity_limit - 1)  # the last level only for speeds beyond the top
+
+def estimate(settings: tuple) -> str:
+    """Packs a few frames as the export will and scales their size to the whole selection."""
+    global POSITION_STEP, KEYFRAME_INTERVAL
+    POSITION_STEP, bits, ceiling, KEYFRAME_INTERVAL, first, last, every = settings
+    chosen = [number for number in frames if first <= number <= last][::every]
+    if not chosen:
+        return "Nenhum frame no intervalo."
+    groups = [chosen[max(0, min(len(chosen) - 3, len(chosen) * part // 6 - 1)):][:3] for part in (1, 3, 5)]
+    sample = [number for group in groups for number in group]
+    set_velocity_scale(sample, bits, ceiling)  # the export looks at every chosen frame
+    for number in set(sampled) - set(sample):
+        del sampled[number]
+    sizes, counts, totals, steps, setup_index = [], [], [], [], None
+    with ThreadPoolExecutor(WORKERS) as pool:  # as the export: reading and packing run in parallel
+        missing = [number for number in dict.fromkeys(sample) if number not in sampled]
+        sampled.update(zip(missing, pool.map(read_frame, missing)))
+        jobs = []
+        for group in groups:
+            chain = [dict(sampled[number]) for number in group if sampled[number]]
+            if not chain:
+                continue
+            for index, frame in enumerate(chain):
+                order_frame(chain[index - 1] if index else None, frame, chain[index + 1] if index + 1 < len(chain) else None)
+            index = min(1, len(chain) - 1)
+            current, following = chain[index], chain[index + 1] if index + 1 < len(chain) else None
+            jobs.append((current, [pool.submit(pack_frame, current, following, previous) for previous in (None, chain[0] if index else None)]))
+        for current, packs in jobs:
+            full, delta = (len(json.dumps(job.result())) for job in packs)
+            sizes.append((full + (KEYFRAME_INTERVAL - 1) * delta) / KEYFRAME_INTERVAL)
+            counts.append(len(current["order"]))
+            totals.append(len(current["position"]))
+            steps.append(float(current["span"][0]) / 65535 * 1000)
+            setup_index = current["setup_index"]
+    if not sizes:
+        return "Os frames amostrados não têm partículas."
+    with h5py.File(data / f"{setup_index}.h5", "r") as setup:
+        meshes = sum(12 * len(group[name]) for group in setup[f"CreatorData/{setup_index}/GeometryGroups"].values()
+                     for name in ("coords", "triangle nodes") if name in group)
+    size = len(PAGE) + meshes * 1.25 + len(chosen) * sum(sizes) / len(sizes)
+    decimal = lambda value, places: f"{value:,.{places}f}".translate(str.maketrans(",.", ".,"))
+    return (f"Tamanho estimado: {decimal(size / 1e6, 0)} MB\n"
+            f"Frames: {len(chosen)}\n"
+            f"Partículas por frame: {decimal(sum(totals) / len(totals), 0)} ({decimal(sum(counts) / len(counts), 0)} gravadas)\n"
+            f"Passo de posição: {decimal(max(steps), 2)} mm\n"
+            f"Passo de velocidade: {decimal(VELOCITY_STEP, 4)} m/s\n"
+            f"Velocidade na amostra: 99,5% até {decimal(max(peak_speed(n)[0] for n in sample), 1)} m/s, máxima {decimal(max(peak_speed(n)[1] for n in sample), 1)} m/s "
+            f"(registrada até {decimal(MAX_SPEED, 1)} m/s)")
+
+window = Toplevel(root)
+window.title(TITLE)
+window.resizable(False, False)
+window.protocol("WM_DELETE_WINDOW", lambda: os._exit(0))  # without waiting for the estimate
+form = ttk.Frame(window, padding=12)
+form.pack()
+position_choices = {"Baixa (arquivo menor)": 1.0, "Média": 0.5, "Alta (padrão)": 0.25, "Máxima": 0.125}
+velocity_choices = {"4 (arquivo menor)": 4, "6": 6, "8 (padrão)": 8, "12": 12, "16": 16}
+fields = []
+for row, (label, value, choices) in enumerate((
+        ("Resolução da posição", next(name for name, step in position_choices.items() if step == POSITION_STEP), position_choices),
+        ("Bits para velocidade", next(name for name, bits in velocity_choices.items() if bits == VELOCITY_BITS), velocity_choices),
+        ("Velocidade máxima registrada (m/s)", MAX_SPEED, None), ("Quadro completo a cada (frames)", KEYFRAME_INTERVAL, None),
+        ("Primeiro frame", frames[0], None), ("Último frame", frames[-1], None), ("Usar 1 a cada (frames)", 1, None))):
+    ttk.Label(form, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=2)
+    field = ttk.Combobox(form, values=list(choices), state="readonly", width=24) if choices else ttk.Entry(form, width=27)
+    field.set(value) if choices else field.insert(0, str(value))
+    field.grid(row=row, column=1, pady=2)
+    fields.append(field)
+summary = ttk.Label(form, text="Coletando estimativa...", justify="left", width=52)
+summary.grid(row=len(fields), column=0, columnspan=2, sticky="w", pady=8)
+export = ttk.Button(form, text="Exportar", state="disabled")
+export.grid(row=len(fields) + 1, column=1, sticky="e")
+
+estimator, sampled, job, submitted, chosen_settings, ticks = ThreadPoolExecutor(1), {}, None, None, None, 0
+
+def watch() -> None:
+    """Every 300 ms: shows the finished estimate and starts another if the fields changed."""
+    global job, submitted, chosen_settings, ticks
+    ticks += 1
+    try:
+        position, velocity, speed, interval, first, last, every = (field.get().strip() for field in fields)
+        settings = (position_choices[position], velocity_choices[velocity], float(speed.replace(",", ".")),
+                    int(interval), int(first), int(last), int(every))
+        if not (0 < settings[2] <= 500 and settings[3] > 0 and settings[6] > 0 and any(settings[4] <= n <= settings[5] for n in frames)):
+            settings = None
+    except ValueError:
+        settings = None
+    export["state"] = "normal" if settings else "disabled"
+    chosen_settings = settings
+    if not settings:
+        summary["text"], submitted = "Valores inválidos.", None
+    else:
+        if settings != submitted and (job is None or job.done()):
+            job, submitted = estimator.submit(estimate, settings), settings
+        if settings != submitted or not job.done():
+            summary["text"] = "Coletando estimativa" + "." * (ticks % 3 + 1)
+        else:
+            summary["text"] = f"Não foi possível estimar:\n{job.exception()}" if job.exception() else job.result()
+    window.after(300, watch)
+
+def confirm() -> None:
+    global confirmed
+    confirmed = chosen_settings
+    window.destroy()
+
+confirmed = None
+export["command"] = confirm
+watch()
+window.wait_window()
+output = filedialog.asksaveasfilename(title="Salvar prévia como", initialdir=dem.parent, initialfile=f"{dem.stem}.html",
+                                      defaultextension=".html", filetypes=[("Página HTML", "*.html")])
+if not output:
+    os._exit(0)  # without waiting for the estimate
+estimator.shutdown(cancel_futures=True)  # it writes the same settings: wait before setting them
+POSITION_STEP, bits, ceiling, KEYFRAME_INTERVAL, first, last, every = confirmed
+frames = [number for number in frames if first <= number <= last][::every]
+set_velocity_scale(frames, bits, ceiling)
 
 window = Toplevel(root)  # exporting all frames takes a while
 window.title(TITLE)
@@ -1138,40 +1314,7 @@ try:
         else:
             following = None
         if following:
-            # A particle keeps its place in the order from frame to frame; new ones go to the end, neighbours together
-            # (Morton order). Stored: visible now, in the previous frame or in the next one (the page needs where those went
-            # and where these come from).
-            identifier, position, sorter, ids = (following[name] for name in ("identifier", "position", "sorter", "sorted"))
-            wanted, kept = np.zeros(len(ids), bool), np.zeros(0, np.int64)
-            wanted[following["visible"]] = True
-            for other in (current, upcoming):
-                if other:
-                    at = np.minimum(np.searchsorted(ids, other["sorted"]), len(ids) - 1)  # both sorted: fast
-                    row = np.empty(len(at), np.int64)  # here, of each particle of the other frame; -1: not here
-                    row[other["sorter"]] = np.where(ids[at] == other["sorted"], sorter[at], -1)
-                    seen = row[other["visible"]]
-                    wanted[seen[seen >= 0]] = True
-                    if other is current:
-                        kept = row[other["order"]]
-            kept = kept[kept >= 0]
-            kept = kept[wanted[kept]]
-            wanted[kept] = False
-            added = sorter[wanted[sorter]]  # new ones, by id
-            cells = ((position[added] - position.min(0)) / (np.ptp(position, axis=0).max() or 1) * 65535).astype(np.uint64)
-            morton = np.zeros(len(added), np.uint64)
-            for axis in range(3):
-                spread = cells[:, axis]
-                for shift, mask in ((32, 0x1F00000000FFFF), (16, 0x1F0000FF0000FF), (8, 0x100F00F00F00F00F),
-                                    (4, 0x10C30C30C30C30C3), (2, 0x1249249249249249)):
-                    spread = (spread | spread << np.uint64(shift)) & np.uint64(mask)
-                morton |= spread << np.uint64(axis)
-            following["order"] = np.concatenate([kept, added[np.argsort(morton, kind="stable")]])
-            # Quantized here, as the next frame's prediction needs this frame's stored values.
-            order = following["order"]
-            following["origin"] = position[order].min(0)
-            following["span"] = np.full(3, max(65535 * following["radius"][order].min() * POSITION_STEP, np.ptp(position[order], axis=0).max()))
-            following["cells"] = np.rint((position[order] - following["origin"]) / following["span"] * 65535).astype("<u2")
-            following["levels"] = (np.clip(np.rint(following["velocity"][order] / VELOCITY_STEP), -127, 127) + 128).astype("u1")  # up to 127 steps
+            order_frame(current, following, upcoming)
             if current:
                 jobs.append(pool.submit(pack_frame, current, following, previous if len(jobs) % KEYFRAME_INTERVAL else None))
             if len(jobs) > WORKERS:
@@ -1259,13 +1402,14 @@ try:
     faces = np.concatenate(triangles) if triangles else np.zeros((0, 3))
     payload = {
         "groups": groups, "sensors": sensors, "moving": moving, "frames": packed_frames, "origin": low.tolist(), "span": np.maximum(high - low, 1e-9).tolist(),
-        "top": max(1, round(top_speed)),  # rounded max of all frames, at most 15 m/s
+        "top": max(1, round(top_speed)),  # rounded max of all frames, at most MAX_SPEED
         "depth": float(np.linalg.norm(np.ptp(np.concatenate([mesh, [low, high, *reached]]), axis=0))) * 4,
         "coords": encode(mesh.astype("<f4").tobytes()), "triangles": encode(faces.astype("<u4").tobytes()),
     }
     page = (PAGE.replace("__TITLE__", html.escape(dem.stem))
             .replace("__ALPHABET__", ALPHABET).replace("__MATERIAL__", particle_info)
-            .replace("__VELOCITY_STEP__", str(VELOCITY_STEP)).replace("__MAX_COLOR_SPEED__", str(MAX_COLOR_SPEED))
+            .replace("__VELOCITY_STEP__", str(VELOCITY_STEP)).replace("__MAX_COLOR_SPEED__", str(MAX_SPEED))
+            .replace("__VELOCITY_LIMIT__", str(velocity_limit))
             .replace("__PLAYBACK_FPS__", str(PLAYBACK_FPS)).replace("__EQUIPMENT_COLOR__", EQUIPMENT_COLOR)
             .replace("__EQUIPMENT_OPACITY__", str(EQUIPMENT_OPACITY)).replace("__DATA__", json.dumps(payload).replace("<", "\\u003c")))
     Path(output).write_text(page, encoding="utf-8")
