@@ -59,7 +59,7 @@ summary{cursor:pointer}
 <button id="save" title="Na primeira vez, selecione este mesmo arquivo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM7 3v6h8V3M7 21v-7h10v7"/></svg>Salvar notas</button>
 </div>
 <div id="hint">Arrastar: girar · Roda: zoom · Botão direito: arrastar move, clicar no equipamento anota<br>Clique numa nota para editar (vazio apaga)</div>
-<div id="legend"><div>Velocidade (m/s)<div style="display:flex;gap:8px;margin-top:6px"><div id="bar"></div><div id="ticks"></div></div></div></div>
+<div id="legend"><div>Velocidade (m/s)<br><label>Máx. <input id="speedMax" inputmode="decimal" size="4" title="Velocidade da cor vermelha"></label><div style="display:flex;gap:8px;margin-top:6px"><div id="bar"></div><div id="ticks"></div></div></div></div>
 <div id="player"><button id="play">▶ Reproduzir</button><input type="range" id="slider" min="0" step="1"><span id="clock"></span>
 <select id="rate" title="Velocidade da reprodução"><option value="0.1">0,1×</option><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="1" selected>1×</option></select></div>
 <div id="menu" hidden><button id="noteAdd">Adicionar nota</button></div>
@@ -301,9 +301,6 @@ const gl = canvas.getContext("webgl2", {alpha: false});
 if (!gl) document.body.textContent = "Este navegador não suporta WebGL2.";
 const bytes = text => Uint8Array.from(atob(text), letter => letter.charCodeAt(0));
 
-for (let step = 5; step >= 0; step--)
-  document.getElementById("ticks").insertAdjacentHTML("beforeend", "<span>" + (step / 5 * DATA.top).toFixed(1).replace(".", ",") + "</span>");
-
 // One row per equipment material: color and opacity of its meshes.
 const groups = DATA.groups.map(group => {
   const row = document.getElementById("groups").appendChild(document.createElement("div"));
@@ -348,14 +345,14 @@ uniform float fraction; uniform vec3 boxLow, boxHigh;
 uniform vec3 origin, span; uniform float maxRadius, speedScale, canvasHeight, grow;
 out vec3 color;
 void main() {
-  // travel is rounded to 2 cm: a fixed random offset per particle keeps the rounding from opening stripes
+  // travel is rounded to 2 cm: a fixed random offset per particle, zero at both saved frames, hides the stripes between them
   uvec3 mixed = uvec3(uint(gl_VertexID)) * uvec3(2654435761u, 3266489917u, 668265263u);
   mixed = (mixed ^ (mixed >> 15u)) * 2246822519u;
   vec3 jitter = travel == vec3(0.0) ? vec3(0.0) : vec3(mixed >> 8u) / 16777216.0 - 0.5;
-  vec3 point = origin + position * span + (travel + jitter) * 0.02 * fraction;
+  vec3 point = origin + position * span + (travel * fraction + jitter * 4.0 * fraction * (1.0 - fraction)) * 0.02;
   gl_Position = project(point);
   gl_PointSize = max(1.0, grow * speedRadius.y * maxRadius * canvasHeight / halfHeight);
-  float level = clamp(mix(speedRadius.x, ending.x, fraction) * speedScale, 0.0, 1.0) * 4.0;
+  float level = clamp(mix(speedRadius.x * speedRadius.x, ending.x * ending.x, fraction) * speedScale, 0.0, 1.0) * 4.0;
   // not born yet, or gone out of the simulated space
   if (ending.y > fraction || any(lessThan(point, boxLow)) || any(greaterThan(point, boxHigh))) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   color = clamp(vec3(level - 2.0, level < 3.0 ? level : 4.0 - level, 2.0 - level), 0.0, 1.0);
@@ -424,6 +421,7 @@ async function decode(frame) {
 const cache = [];
 const load = index => cache[index] ??= decode(DATA.frames[index]);
 let current = null, wanted = DATA.frames.length - 1, elapsed = 0;  // elapsed: seconds past the shown frame
+let shown = 0, posed = -1;  // index of the shown frame; frame + fraction the equipment is placed at
 const slider = document.getElementById("slider"), playButton = document.getElementById("play");
 slider.max = wanted;
 async function show(index) {  // the latest request wins over late decodes
@@ -432,19 +430,8 @@ async function show(index) {  // the latest request wins over late decodes
   const frame = await load(index);
   if (wanted !== index) return;
   current = frame;
+  shown = index;
   elapsed = 0;
-  // Moving equipment: always from the base vertices, with the frame's 3x4 transform.
-  for (const part of DATA.moving) {
-    const matrix = part.poses[index];
-    for (let start = 3 * part.first; start < 3 * (part.first + part.count); start += 3)
-      for (let axis = 0; axis < 3; axis++)
-        coords[start + axis] = matrix[4 * axis] * meshBase[start] + matrix[4 * axis + 1] * meshBase[start + 1] +
-          matrix[4 * axis + 2] * meshBase[start + 2] + matrix[4 * axis + 3];
-  }
-  if (DATA.moving.length) {
-    gl.bindBuffer(gl.ARRAY_BUFFER, meshBuffer);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, coords);
-  }
   const time = frame.time.toFixed(2).replace(".", ",") + " s";
   document.getElementById("clock").textContent = time;
   document.getElementById("subtitle").textContent = "t = " + time + " · " + frame.total.toLocaleString("pt-BR") + " partículas";
@@ -483,7 +470,7 @@ function pause() {
 playButton.addEventListener("click", () => {
   if (playing) return pause();
   if (wanted === DATA.frames.length - 1) show(0);
-  clock = DATA.frames[wanted].time;
+  clock = DATA.frames[wanted].time + (current?.time === DATA.frames[wanted].time ? elapsed : 0);  // resume where paused
   previous = performance.now();
   playing = requestAnimationFrame(play);
   playButton.textContent = "❚❚ Pausar";
@@ -519,6 +506,37 @@ function render() {
   if (!fitted || !current) return;
   const width = Math.round(canvas.clientWidth * devicePixelRatio), height = Math.round(canvas.clientHeight * devicePixelRatio);
   if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+  const fraction = current.until ? elapsed / (current.until - current.time) : 0;
+  // Moving equipment: the shown frame's 3x4 pose, plus that fraction of the screw motion (turn about an axis and slide
+  // along it) to the next one. A turn over 180° between saved frames looks like the shorter one the other way.
+  if (DATA.moving.length && posed !== shown + fraction) {
+    posed = shown + fraction;
+    for (const part of DATA.moving) {
+      const from = part.poses[shown], to = part.poses[shown + 1] ?? from;
+      const turn = [0, 1, 2].map(row => [0, 1, 2].map(column => [0, 1, 2].reduce((sum, inner) => sum + to[4 * row + inner] * from[4 * column + inner], 0)));
+      const shift = [0, 1, 2].map(row => to[4 * row + 3] - dot(turn[row], [from[3], from[7], from[11]]));
+      const skew = [turn[2][1] - turn[1][2], turn[0][2] - turn[2][0], turn[1][0] - turn[0][1]];
+      const sine = Math.hypot(...skew) / 2, cosine = (turn[0][0] + turn[1][1] + turn[2][2] - 1) / 2;
+      let axis = [0, 0, 1], angle = 0, slide = shift, pivot = [0, 0, 0];
+      if (sine > 1e-6) {
+        axis = skew.map(value => value / (2 * sine));
+        angle = Math.atan2(sine, cosine);
+        slide = axis.map(value => value * dot(shift, axis));
+        const [first, second, third] = shift.map((value, index) => value - slide[index]), cot = 1 / Math.tan(angle / 2);
+        pivot = [(first + cot * (axis[1] * third - axis[2] * second)) / 2, (second + cot * (axis[2] * first - axis[0] * third)) / 2,
+          (third + cot * (axis[0] * second - axis[1] * first)) / 2];
+      } else if (cosine < 0) slide = [0, 0, 0];  // exactly half a turn: no way to know which way, hold
+      const columns = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map(unit => rotate(unit, axis, fraction * angle));
+      const matrix = [0, 1, 2].flatMap(row => [0, 1, 2, 3].map(column => columns.reduce((sum, turned, inner) => sum + turned[row] * from[4 * inner + column], 0) +
+        (column < 3 ? 0 : pivot[row] - columns.reduce((sum, turned, inner) => sum + turned[row] * pivot[inner], 0) + slide[row] * fraction)));
+      for (let start = 3 * part.first; start < 3 * (part.first + part.count); start += 3)
+        for (let row = 0; row < 3; row++)
+          coords[start + row] = matrix[4 * row] * meshBase[start] + matrix[4 * row + 1] * meshBase[start + 1] +
+            matrix[4 * row + 2] * meshBase[start + 2] + matrix[4 * row + 3];
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, meshBuffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, coords);
+  }
   gl.viewport(0, 0, canvas.width, canvas.height);
   gl.clearColor(0.957, 0.961, 0.969, 1);
   gl.enable(gl.DEPTH_TEST);
@@ -538,7 +556,7 @@ function render() {
   gl.uniform3fv(at("origin"), current.origin);
   gl.uniform3fv(at("span"), current.span);
   gl.uniform1f(at("maxRadius"), current.maxRadius);
-  gl.uniform1f(at("speedScale"), current.maxSpeed / DATA.top);
+  gl.uniform1f(at("speedScale"), current.maxSpeed / speedMax);
   gl.uniform1f(at("canvasHeight"), canvas.height);
   gl.bindVertexArray(particleArray);
   const every = moving ? 2 : 1;  // Morton order: every 2nd particle is an even sample
@@ -550,7 +568,7 @@ function render() {
   gl.vertexAttribPointer(3, 2, gl.UNSIGNED_BYTE, true, 8 * every, 3);
   gl.uniform3fv(at("boxLow"), DATA.origin.map(value => value - 0.01));  // 1 cm: the position rounding
   gl.uniform3fv(at("boxHigh"), DATA.origin.map((value, axis) => value + DATA.span[axis] + 0.01));
-  gl.uniform1f(at("fraction"), current.until ? elapsed / (current.until - current.time) : 0);
+  gl.uniform1f(at("fraction"), fraction);
   gl.uniform1f(at("grow"), moving ? 1.3 : 1);
   gl.drawArrays(gl.POINTS, 0, Math.floor(current.count / every));
   if (document.getElementById("mesh").checked) {
@@ -778,6 +796,18 @@ canvas.addEventListener("wheel", event => {  // zoom keeping the point under the
   redraw();
 }, {passive: false});
 document.getElementById("mesh").addEventListener("input", redraw);
+// Legend: the speed painted red, DATA.top until edited.
+const speedInput = document.getElementById("speedMax");
+let speedMax = DATA.top;
+speedInput.addEventListener("change", () => {
+  const value = Number(speedInput.value.replace(",", "."));
+  if (value > 0) speedMax = Math.min(value, 15);  // the export stores speeds up to 15 m/s
+  speedInput.value = String(speedMax).replace(".", ",");
+  document.getElementById("ticks").innerHTML = [5, 4, 3, 2, 1, 0].map(step =>
+    "<span>" + (step / 5 * speedMax).toLocaleString("pt-BR", {minimumFractionDigits: 1, maximumFractionDigits: 2}) + "</span>").join("");
+  redraw();
+});
+speedInput.dispatchEvent(new Event("change"));
 // Embedded (Teams): no file picker nor download.
 if (window.self !== window.top) document.getElementById("save").replaceWith("Para salvar as notas, abra o HTML no navegador.");
 
@@ -891,7 +921,7 @@ def pack_frame(current: dict, following: dict | None) -> dict:
         end_speed = np.concatenate([end_speed, next_speed[extra]])
         size = np.concatenate([size, next_radius[extra]])
         appears = np.concatenate([appears, np.where(found, 0, np.clip(np.rint((next_birth[extra] - time) / duration * 255), 1, 255))])
-    max_speed = float(max(start_speed.max(), end_speed.max())) or 1.0
+    max_speed = min(float(max(start_speed.max(), end_speed.max())) or 1.0, 15.0)  # m/s; faster ones are red anyway
     origin = start.min(0)
     span = np.full(3, max(65535 * size.min() / 2, np.ptp(start, axis=0).max()))  # position step: half the smallest radius
     cells = np.rint((start - origin) / span * 65535).astype("<u2")
@@ -904,7 +934,8 @@ def pack_frame(current: dict, following: dict | None) -> dict:
             spread = (spread | spread << np.uint64(shift)) & np.uint64(mask)
         morton |= spread << np.uint64(axis)
     order = np.argsort(morton, kind="stable")
-    level = lambda values: np.rint(np.rint(values / max_speed * 31) * 255 / 31).astype("u1")
+    # 64 levels of the square root: finer steps for slow particles (the shader squares it back)
+    level = lambda values: np.rint(np.rint(np.sqrt(np.minimum(values / max_speed, 1)) * 63) * 255 / 63).astype("u1")
     steps = np.diff(cells[order], axis=0, prepend=np.zeros((1, 3), "<u2"))  # uint16 wraps around
     speed_bytes = level(start_speed[order])
     columns = [part for axis in range(3) for part in (steps[:, axis].astype("u1"), (steps[:, axis] >> 8).astype("u1"))]
@@ -1016,7 +1047,7 @@ try:
     encode = lambda array: base64.b64encode(array.tobytes()).decode()
     payload = {
         "groups": groups, "moving": moving, "frames": packed_frames, "origin": low.tolist(), "span": np.maximum(high - low, 1e-9).tolist(),
-        "top": max(1, min(round(top_speed), 10)),  # rounded max of all frames, capped at 10 m/s
+        "top": max(1, round(top_speed)),  # rounded max of all frames, at most 15 m/s
         "depth": float(np.linalg.norm(np.ptp(np.concatenate([mesh, [low, high, *reached]]), axis=0))) * 4,
         "coords": encode(mesh.astype("<f4")), "triangles": encode(faces.astype("<u4")),
     }
