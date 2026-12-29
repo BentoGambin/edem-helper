@@ -3,6 +3,7 @@ import base64
 import ctypes
 import gzip
 import html
+import io
 import json
 import math
 import os
@@ -15,6 +16,16 @@ from pathlib import Path
 from tkinter import PhotoImage, Tk, Toplevel, filedialog, messagebox, ttk
 
 TITLE = "Prévia HTML do EDEM"
+
+# Settings
+POSITION_STEP = 0.5  # precision of the stored positions, as a fraction of the smallest particle radius; smaller: bigger file
+VELOCITY_STEP = 0.12  # m/s; stored up to 127 steps (15 m/s), faster particles move in a straight line; smaller: bigger file
+KEYFRAME_INTERVAL = 10  # frames between full position images; larger: smaller file, slower jumps in the timeline
+MAX_COLOR_SPEED = 15  # m/s; highest speed the colour legend goes to
+PLAYBACK_FPS = 45  # most particle updates per second while playing
+EQUIPMENT_COLOR = "#999999"  # initial, per material, in the page
+EQUIPMENT_OPACITY = 22  # initial, in %
+WORKERS = min(8, os.cpu_count() or 1)  # frames processed at once, each one held in memory
 ICON = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABFElEQVR42u2bWw7DIAwEc/+T9RDchYr8BKFA7VR9ZHes+LuZEaYrRLaNoqhfV90fQ+hZW8PLS4jAS0tAgLOADDwSGAEEiAoohgJ26LFdNsNT+IsyNOGL8EpAgLOAT8AjgRFAgOZfoeYpUTle+BV8JCLf4wC1Ac26Aw2tjgH6/1fFCn6QoDcaEfhOgt7miABnARn4KPjtIjIjgABzAdY54FFrJglqROQGPesTUK2IvIIfJciNRgS+lyC3OSLAWUAGvrVkRGYEEGAuwDsHdGAReI2IvPqNE1CtiBwZMdnRyOwzkpsjApwFJJOmZkRmBBBgLsA+BySSYPawNHmfICrhCx9k1Xr5uDx5oyR69YZP8iiKot6sJ4AdusmdmSh7AAAAAElFTkSuQmCC"
 
 PAGE = r"""<!DOCTYPE html>
@@ -35,6 +46,9 @@ summary{cursor:pointer}
 #bar{width:16px;height:220px;background:linear-gradient(to top,#00f,#0ff,#0f0,#ff0,#f00)}
 #ticks{display:flex;flex-direction:column;justify-content:space-between}
 .viewcube{top:0;right:0}
+.leader{position:absolute;pointer-events:none}
+.leader svg{position:absolute;left:0;top:-22px;overflow:visible;stroke:#333;fill:#333}
+.leader b{position:absolute;left:18px;top:-34px;min-width:16px;border:1px solid #333;border-radius:9px;background:#fff;text-align:center;font-size:11px;line-height:16px}
 #sensorReadings svg{display:block;width:220px;height:40px;border-bottom:1px solid #ccd}
 #save,#play,#noteOk,#noteCancel,#rate{display:inline-flex;align-items:center;justify-content:center;gap:6px;margin:4px 0;padding:6px 14px;border:0;border-radius:999px;cursor:pointer;color:#fff;font:600 13px "Segoe UI",sans-serif;background:linear-gradient(135deg,#8b929e,#525a66);box-shadow:0 2px 6px #4b556355;transition:transform .15s,box-shadow .15s,filter .15s}
 #save:hover,#play:hover,#noteOk:hover,#noteCancel:hover,#rate:hover{filter:brightness(1.1);transform:translateY(-1px);box-shadow:0 4px 12px #4b556366}
@@ -312,9 +326,9 @@ const groups = DATA.groups.map(group => {
   row.appendChild(document.createElement("span")).textContent = group.material;
   const color = row.appendChild(document.createElement("input")), opacity = row.appendChild(document.createElement("input"));
   color.type = "color";
-  color.value = "#999999";
+  color.value = "__EQUIPMENT_COLOR__";
   opacity.type = "range";
-  opacity.value = 22;
+  opacity.value = __EQUIPMENT_OPACITY__;
   opacity.title = "Opacidade";
   for (const input of [color, opacity]) input.addEventListener("input", () => redraw());
   return {...group, color, opacity};
@@ -343,21 +357,25 @@ function program(vertex, fragment) {
 }
 
 const particleVertex = `
-layout(location = 0) in vec3 position; layout(location = 1) in vec2 speedRadius; layout(location = 2) in vec3 travel; layout(location = 3) in vec2 ending;
-uniform float fraction; uniform vec3 boxLow, boxHigh;
-uniform vec3 origin, span; uniform float maxRadius, speedScale, canvasHeight, grow;
+layout(location = 0) in vec3 position; layout(location = 1) in vec2 marks; layout(location = 2) in vec3 travel;
+layout(location = 3) in vec3 startByte; layout(location = 4) in vec3 endByte;
+uniform float fraction, duration; uniform vec3 boxLow, boxHigh;
+uniform vec3 origin, span; uniform float maxRadius, speedMax, canvasHeight, grow;
 out vec3 color;
 void main() {
-  // travel is rounded to 2 cm: a fixed random offset per particle, zero at both saved frames, hides the stripes between them
-  uvec3 mixed = uvec3(uint(gl_VertexID)) * uvec3(2654435761u, 3266489917u, 668265263u);
-  mixed = (mixed ^ (mixed >> 15u)) * 2246822519u;
-  vec3 jitter = travel == vec3(0.0) ? vec3(0.0) : vec3(mixed >> 8u) / 16777216.0 - 0.5;
-  vec3 point = origin + position * span + (travel * fraction + jitter * 4.0 * fraction * (1.0 - fraction)) * 0.02;
+  // cubic path: from the position and velocity of this frame to those of the next one
+  vec3 start = origin + position * span, move = travel * 0.0005;
+  vec3 startVelocity = (startByte - 128.0) * __VELOCITY_STEP__, endVelocity = (endByte - 128.0) * __VELOCITY_STEP__;
+  vec3 line = start + move * fraction;
+  float rest = 1.0 - fraction;
+  vec3 point = start + move * fraction * fraction * (3.0 - 2.0 * fraction) + duration * fraction * rest * (startVelocity * rest - endVelocity * fraction);
+  // a velocity beyond the stored range would bend the curve wrongly: straight line
+  if (any(equal(abs(startByte - 128.0), vec3(127.0))) || any(equal(abs(endByte - 128.0), vec3(127.0)))) point = line;
   gl_Position = project(point);
-  gl_PointSize = max(1.0, grow * speedRadius.y * maxRadius * canvasHeight / halfHeight);
-  float level = clamp(mix(speedRadius.x * speedRadius.x, ending.x * ending.x, fraction) * speedScale, 0.0, 1.0) * 4.0;
-  // not born yet, or gone out of the simulated space
-  if (ending.y > fraction || any(lessThan(point, boxLow)) || any(greaterThan(point, boxHigh))) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  gl_PointSize = max(1.0, grow * marks.y * maxRadius * canvasHeight / halfHeight);
+  float level = clamp(mix(length(startVelocity), length(endVelocity), fraction) / speedMax, 0.0, 1.0) * 4.0;
+  // not born yet, or gone out of the simulated space (tested on the straight path: the curve can bulge past a wall)
+  if (marks.x > fraction || any(lessThan(line, boxLow)) || any(greaterThan(line, boxHigh))) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   color = clamp(vec3(level - 2.0, level < 3.0 ? level : 4.0 - level, 2.0 - level), 0.0, 1.0);
 }`;
 const particleProgram = program(particleVertex, `
@@ -386,43 +404,90 @@ function buffer(target, data) {
   gl.bindBuffer(target, gl.createBuffer());
   gl.bufferData(target, data, gl.STATIC_DRAW);
 }
-// Each frame: gzipped columns of the Morton-sorted particles (x, y, z as low and high bytes of the deltas, speed deltas,
-// radius), turned into 8 bytes per particle: uint16 x, y, z, uint8 speed, uint8 radius.
-async function decode(frame) {
-  const stream = new Blob([bytes(frame.particles)]).stream().pipeThrough(new DecompressionStream("gzip"));
-  const columns = new Uint8Array(await new Response(stream).arrayBuffer()), count = frame.count;
-  const particles = new Uint8Array(8 * count), words = new Uint16Array(particles.buffer);
-  for (let axis = 0; axis < 3; axis++)
-    for (let index = 0, value = 0; index < count; index++) {
-      value = (value + columns[2 * axis * count + index] + 256 * columns[(2 * axis + 1) * count + index]) & 65535;
-      words[4 * index + axis] = value;
+// Each frame: lossless WebPs, one pixel per particle (R, G, B = x, y, z): high and low bytes of the uint16 position, and the
+// velocity (steps around 128). Unless the frame is a full one, the position of a particle that continues is stored as the
+// difference (zigzag) from where the previous frame's position and both velocities put it. A gzipped block has, per particle, the radius and what happens in the next frame
+// (0 leaves, 1 continues, 2 hidden until then), and the moment of appearance of the next frame's new particles. The ones
+// that continue come first there, in the same order.
+async function pixels(text) {  // RGBA bytes, exactly as stored
+  const image = await createImageBitmap(new Blob([bytes(text)], {type: "image/webp"}), {colorSpaceConversion: "none", premultiplyAlpha: "none"});
+  const surface = new OffscreenCanvas(image.width, image.height).getContext("2d", {willReadFrequently: true});
+  surface.drawImage(image, 0, 0);
+  return surface.getImageData(0, 0, image.width, image.height).data;
+}
+const unpacked = [];
+const unpack = index => unpacked[index] ??= (async () => {
+  const frame = DATA.frames[index], before = DATA.frames[index - 1];
+  const [[high, low, velocity, block], previous] = await Promise.all([Promise.all([
+    ...["high", "low", "velocity"].map(name => pixels(frame[name])),
+    new Response(new Blob([bytes(frame.block)]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer().then(data => new Uint8Array(data))
+  ]), frame.delta && unpack(index - 1)]);
+  const words = new Uint16Array(3 * frame.count);  // the assignments below wrap around 65536, as the export expects
+  for (let particle = 0; particle < frame.count; particle++)
+    for (let axis = 0; axis < 3; axis++) words[3 * particle + axis] = 256 * high[4 * particle + axis] + low[4 * particle + axis];
+  if (previous) {
+    const duration = frame.time - before.time;
+    for (let from = 0, slot = 0; from < before.count; from++) {
+      if (previous.block[before.count + from] !== 1) continue;
+      for (let axis = 0; axis < 3; axis++) {  // same operations, in the same order, as the export
+        const guess = before.origin[axis] + previous.words[3 * from + axis] * before.span[axis] / 65535 +
+          (previous.velocity[4 * from + axis] - 128 + velocity[4 * slot + axis] - 128) * __VELOCITY_STEP__ / 2 * duration;
+        const zigzag = words[3 * slot + axis];
+        words[3 * slot + axis] = Math.floor((guess - frame.origin[axis]) / frame.span[axis] * 65535 + 0.5) + (zigzag & 1 ? -(zigzag + 1) / 2 : zigzag / 2);
+      }
+      slot++;
     }
-  for (let index = 0, speed = 0; index < count; index++) {
-    speed = (speed + columns[6 * count + index]) & 255;
-    particles[8 * index + 6] = speed;
-    particles[8 * index + 7] = columns[7 * count + index];
+  }
+  return {words, velocity, block};
+})();
+// The particles drawn from one frame until the next: 8 bytes (uint16 x, y, z, uint8 appearance, radius) and 12 bytes
+// (int16 travel in 0.5 mm, uint8 velocity here and there) each.
+async function decode(index) {
+  const frame = DATA.frames[index], following = DATA.frames[index + 1];
+  const [here, next] = await Promise.all([unpack(index), following && unpack(index + 1)]);
+  delete unpacked[index];
+  const own = frame.count, duration = following ? following.time - frame.time : 0;
+  const kept = following ? here.block.subarray(own, 2 * own).reduce((sum, state) => sum + (state === 1), 0) : 0;
+  const count = own + (following ? following.count - kept : 0);
+  const maxRadius = Math.max(frame.maxRadius, following?.maxRadius ?? 0);
+  const particles = new Uint8Array(8 * count), words = new Uint16Array(particles.buffer);
+  const motion = new Uint8Array(12 * count), travel = new Int16Array(motion.buffer);
+  const position = (stored, of, slot, axis) => of.origin[axis] + stored.words[3 * slot + axis] * of.span[axis] / 65535;
+  for (let particle = 0, slot = 0; particle < own; particle++) {
+    const state = following ? here.block[own + particle] : 0;
+    for (let axis = 0; axis < 3; axis++) {
+      const velocity = here.velocity[4 * particle + axis];
+      words[4 * particle + axis] = here.words[3 * particle + axis];
+      travel[6 * particle + axis] = Math.round((state === 1 ? position(next, following, slot, axis) - position(here, frame, particle, axis) : (velocity - 128) * __VELOCITY_STEP__ * duration) / 0.0005);
+      motion[12 * particle + 6 + axis] = velocity;
+      motion[12 * particle + 9 + axis] = state === 1 ? next.velocity[4 * slot + axis] : velocity;
+    }
+    particles[8 * particle + 6] = state === 2 ? 255 : 0;
+    particles[8 * particle + 7] = Math.round(here.block[particle] * frame.maxRadius / maxRadius);
+    if (state === 1) slot++;
+  }
+  for (let particle = own, slot = kept; particle < count; particle++, slot++) {  // new ones: traced back from the next frame
+    for (let axis = 0; axis < 3; axis++) {
+      const velocity = next.velocity[4 * slot + axis], end = position(next, following, slot, axis);
+      words[4 * particle + axis] = Math.max(0, Math.min(65535, Math.round((end - (velocity - 128) * __VELOCITY_STEP__ * duration - frame.origin[axis]) / frame.span[axis] * 65535)));
+      travel[6 * particle + axis] = Math.round((end - frame.origin[axis] - words[4 * particle + axis] * frame.span[axis] / 65535) / 0.0005);
+      motion[12 * particle + 6 + axis] = motion[12 * particle + 9 + axis] = velocity;
+    }
+    particles[8 * particle + 6] = here.block[2 * own + slot - kept];
+    particles[8 * particle + 7] = Math.round(next.block[slot] * following.maxRadius / maxRadius);
   }
   const particleBuffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, particleBuffer);
   gl.bufferData(gl.ARRAY_BUFFER, particles, gl.STATIC_DRAW);
-  gl.bindVertexArray(particleArray);
-  gl.enableVertexAttribArray(0);
-  gl.enableVertexAttribArray(1);
-  // 8 bytes: int8 travel x, y, z to the next frame, uint8 speed there, uint8 moment of appearance.
-  const motion = new Int8Array(8 * count);
-  const moves = new Int8Array(await new Response(new Blob([bytes(frame.motion)]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
-  for (let part = 0; part < 5; part++)
-    for (let index = 0; index < count; index++) motion[8 * index + part] = moves[part * count + index];
   const motionBuffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, motionBuffer);
   gl.bufferData(gl.ARRAY_BUFFER, motion, gl.STATIC_DRAW);
   gl.bindVertexArray(particleArray);  // a redraw during the await above leaves the mesh one bound
-  gl.enableVertexAttribArray(2);
-  gl.enableVertexAttribArray(3);
-  return {...frame, buffer: particleBuffer, motionBuffer, until: DATA.frames[DATA.frames.indexOf(frame) + 1]?.time};
+  for (let location = 0; location < 5; location++) gl.enableVertexAttribArray(location);
+  return {...frame, count, maxRadius, buffer: particleBuffer, motionBuffer, until: following?.time};
 }
 const cache = [];
-const load = index => cache[index] ??= decode(DATA.frames[index]);
+const load = index => cache[index] ??= decode(index);
 let current = null, wanted = DATA.frames.length - 1, elapsed = 0;  // elapsed: seconds past the shown frame
 let shown = 0, posed = -1;  // index of the shown frame; frame + fraction the equipment is placed at
 const slider = document.getElementById("slider"), playButton = document.getElementById("play");
@@ -439,7 +504,7 @@ async function show(index) {  // the latest request wins over late decodes
   document.getElementById("clock").textContent = time;
   document.getElementById("subtitle").textContent = "t = " + time + " · " + frame.total.toLocaleString("pt-BR") + " partículas";
   for (const sensor of sensors) {
-    sensor.label.textContent = sensor.name + ": " + sensor.flow[index].toLocaleString("pt-BR", {maximumFractionDigits: 1}) + " t/h";
+    sensor.label.textContent = sensor.number + ". " + sensor.name + ": " + sensor.flow[index].toLocaleString("pt-BR", {maximumFractionDigits: 1}) + " t/h";
     for (const end of ["x1", "x2"]) sensor.cursor.setAttribute(end, sensor.across[index]);
   }
   if (!pending) { pending = true; requestAnimationFrame(render); }  // not redraw(): that draws half the particles
@@ -452,8 +517,8 @@ function play(now) {
     if (clock >= DATA.frames[last].time + step) clock = DATA.frames[0].time;
     let index = last;
     while (index && DATA.frames[index].time > clock + 1e-6) index--;
-    if (now >= due) {  // particle flow capped at 45 frames per second
-      due = Math.max(due, now - 1000 / 45) + 1000 / 45;
+    if (now >= due) {  // particle flow capped
+      due = Math.max(due, now - 1000 / __PLAYBACK_FPS__) + 1000 / __PLAYBACK_FPS__;
       if (index !== wanted) show(index);
       else {  // between saved frames: move the particles toward their next position
         const next = index < last ? DATA.frames[index + 1].time - DATA.frames[index].time : step;
@@ -498,7 +563,7 @@ buffer(gl.ELEMENT_ARRAY_BUFFER, triangles);
 
 // EDEM's cylinder sensors: triangles for the volume, their edges for the mesh, and the mass flow of each frame.
 const sensorView = document.getElementById("sensorView");
-const sensors = DATA.sensors.map(sensor => {
+const sensors = DATA.sensors.map((sensor, order) => {
   const axis = sensor.end.map((value, index) => value - sensor.start[index]), length = Math.hypot(...axis);
   const along = axis.map(value => value / length), helper = Math.abs(along[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
   const cross = (first, second) => [first[1] * second[2] - first[2] * second[1], first[2] * second[0] - first[0] * second[2], first[0] * second[1] - first[1] * second[0]];
@@ -528,7 +593,11 @@ const sensors = DATA.sensors.map(sensor => {
   const across = DATA.frames.map(frame => 220 * (frame.time - first) / duration);
   box.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 220 40"><polyline fill="none" stroke="#d9730d" stroke-width="1.5" points="${
     sensor.flow.map((value, index) => across[index] + "," + (39 - 37 * value / top)).join(" ")}"/><line y1="0" y2="40" stroke="#333"/></svg>`);
-  return {...sensor, volume, mesh, label, across, cursor: box.querySelector("line")};
+  const leader = document.body.appendChild(document.createElement("div"));
+  leader.className = "leader";
+  leader.innerHTML = `<svg width="20" height="22"><path d="M0 22L20 4"/><circle cx="0" cy="22" r="2.5"/></svg><b>${order + 1}</b>`;
+  const middle = sensor.start.map((value, axis) => (value + sensor.end[axis]) / 2);
+  return {...sensor, volume, mesh, label, across, leader, middle, number: order + 1, cursor: box.querySelector("line")};
 });
 if (!sensors.length) document.getElementById("sensors").remove();
 
@@ -599,16 +668,18 @@ function render() {
   gl.uniform3fv(at("origin"), current.origin);
   gl.uniform3fv(at("span"), current.span);
   gl.uniform1f(at("maxRadius"), current.maxRadius);
-  gl.uniform1f(at("speedScale"), current.maxSpeed / speedMax);
+  gl.uniform1f(at("speedMax"), speedMax);
   gl.uniform1f(at("canvasHeight"), canvas.height);
   gl.bindVertexArray(particleArray);
-  const every = moving ? 2 : 1;  // Morton order: every 2nd particle is an even sample
+  const every = moving ? 2 : 1;  // neighbours are stored together: every 2nd particle is a fairly even sample
   gl.bindBuffer(gl.ARRAY_BUFFER, current.buffer);
   gl.vertexAttribPointer(0, 3, gl.UNSIGNED_SHORT, true, 8 * every, 0);
   gl.vertexAttribPointer(1, 2, gl.UNSIGNED_BYTE, true, 8 * every, 6);
   gl.bindBuffer(gl.ARRAY_BUFFER, current.motionBuffer);
-  gl.vertexAttribPointer(2, 3, gl.BYTE, false, 8 * every, 0);
-  gl.vertexAttribPointer(3, 2, gl.UNSIGNED_BYTE, true, 8 * every, 3);
+  gl.vertexAttribPointer(2, 3, gl.SHORT, false, 12 * every, 0);
+  gl.vertexAttribPointer(3, 3, gl.UNSIGNED_BYTE, false, 12 * every, 6);
+  gl.vertexAttribPointer(4, 3, gl.UNSIGNED_BYTE, false, 12 * every, 9);
+  gl.uniform1f(at("duration"), current.until ? current.until - current.time : 0);
   gl.uniform3fv(at("boxLow"), DATA.origin.map(value => value - 0.01));  // 1 cm: the position rounding
   gl.uniform3fv(at("boxHigh"), DATA.origin.map((value, axis) => value + DATA.span[axis] + 0.01));
   gl.uniform1f(at("fraction"), fraction);
@@ -644,10 +715,11 @@ function render() {
     }
     gl.uniform1i(at("wire"), false);
   }
-  for (const note of notes) {
-    const offset = note.point.map((value, axis) => value - target[axis]);
-    note.element.style.left = (dot(offset, right) / (halfHeight * canvas.width / canvas.height) + 1) / 2 * canvas.clientWidth + "px";
-    note.element.style.top = (1 - dot(offset, up) / halfHeight) / 2 * canvas.clientHeight + "px";
+  for (const sensor of sensors) sensor.leader.hidden = !sensorView.value;
+  for (const {point, element} of [...notes, ...sensors.map(sensor => ({point: sensor.middle, element: sensor.leader}))]) {
+    const offset = point.map((value, axis) => value - target[axis]);
+    element.style.left = (dot(offset, right) / (halfHeight * canvas.width / canvas.height) + 1) / 2 * canvas.clientWidth + "px";
+    element.style.top = (1 - dot(offset, up) / halfHeight) / 2 * canvas.clientHeight + "px";
   }
   cube.update();
 }
@@ -861,7 +933,7 @@ const speedInput = document.getElementById("speedMax");
 let speedMax = DATA.top;
 speedInput.addEventListener("change", () => {
   const value = Number(speedInput.value.replace(",", "."));
-  if (value > 0) speedMax = Math.min(value, 15);  // the export stores speeds up to 15 m/s
+  if (value > 0) speedMax = Math.min(value, __MAX_COLOR_SPEED__);
   speedInput.value = String(speedMax).replace(".", ",");
   document.getElementById("ticks").innerHTML = [5, 4, 3, 2, 1, 0].map(step =>
     "<span>" + (step / 5 * speedMax).toLocaleString("pt-BR", {minimumFractionDigits: 1, maximumFractionDigits: 2}) + "</span>").join("");
@@ -891,8 +963,9 @@ root.iconphoto(True, PhotoImage(data=ICON))
 try:
     import h5py
     import numpy as np
+    from PIL import Image
 except ImportError:
-    messagebox.showerror(TITLE, "Esta ferramenta precisa do h5py.\nInstale com:  pip install h5py")
+    messagebox.showerror(TITLE, "Esta ferramenta precisa do h5py e do Pillow.\nInstale com:  pip install h5py pillow")
     raise SystemExit
 
 last_dem_file = Path(os.environ["LOCALAPPDATA"]) / "Edem Helper" / "last_preview_dem.txt"  # the dialog starts in its folder
@@ -932,10 +1005,12 @@ if analyst.is_file():
             ignored.append(name)
             continue
         sensors.append({"name": name, "start": start.tolist(), "end": end.tolist(), "radius": radius, "segments": segments})
+# by name, numbers inside it compared as numbers
+sensors.sort(key=lambda sensor: [int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", sensor["name"])])
 
 def read_frame(frame_number: int) -> dict | None:
     """One frame's particles, which of them are visible and where the equipment is."""
-    positions, speeds, radii, kinds, velocities, identifiers, births = [], [], [], {}, [], [], []  # kinds: particle type id -> (count, sum of scale³, diameter)
+    positions, radii, kinds, velocities, identifiers, births = [], [], {}, [], [], []  # kinds: particle type id -> (count, sum of scale³, diameter)
     passing = [{} for _ in sensors]  # per sensor: particle type id -> sum of scale³ * speed along it / its length
     with h5py.File(data / f"{frame_number}.h5", "r") as frame:
         timestep = next(iter(frame["TimestepData"].values()))
@@ -948,7 +1023,6 @@ def read_frame(frame_number: int) -> dict | None:
             # shortcut: one sphere per particle (bounding radius); draw every sphere if clumps must look real.
             type_radius = max(np.linalg.norm(s["pos"]) + s["physicalRadius"] for s in spheres)
             positions.append(particle_type["position"][()])
-            speeds.append(np.linalg.norm(particle_type["velocity"][()], axis=1))
             velocities.append(particle_type["velocity"][()])
             births.append(particle_type["creation time"][()].ravel())
             identifiers.append(particle_type["ids"][()].ravel().astype(np.int64) + int(type_id) * 10**10)
@@ -968,7 +1042,6 @@ def read_frame(frame_number: int) -> dict | None:
     if not positions:  # e.g. the initial state
         return None
     position = np.concatenate(positions)
-    speed = np.concatenate(speeds)
     radius = np.concatenate(radii)
     identifier, velocity, birth = np.concatenate(identifiers), np.concatenate(velocities), np.concatenate(births)
     # Drop buried particles (their grid cell has all 6 neighbour cells occupied): invisible from outside.
@@ -981,60 +1054,41 @@ def read_frame(frame_number: int) -> dict | None:
             buried &= occupied[np.minimum(np.searchsorted(occupied, neighbour), len(occupied) - 1)] == neighbour
     visible = np.flatnonzero(~buried)
     return {"time": time, "setup_index": setup_index, "kinds": kinds, "transforms": transforms, "position": position,
-            "velocity": velocity, "speed": speed, "radius": radius, "identifier": identifier, "birth": birth, "visible": visible, "passing": passing}
+            "velocity": velocity, "radius": radius, "identifier": identifier, "birth": birth, "visible": visible, "passing": passing}
 
-def pack_frame(current: dict, following: dict | None) -> dict:
-    """The page's data for one frame: the stored particles and how they move until the next one."""
-    time, position, velocity, speed, radius, identifier, visible = (
-        current[name] for name in ("time", "position", "velocity", "speed", "radius", "identifier", "visible"))
-    # Stored: start, end, both speeds, radius and when it appears (0: from the start).
-    start, end, start_speed, end_speed = position[visible], position[visible], speed[visible], speed[visible]
-    size, appears = radius[visible], np.zeros(len(visible))
+def pack_frame(current: dict, following: dict | None, previous: dict | None) -> dict:
+    """The page's data for one frame, its particles in their slots. Without "previous", all positions are stored whole."""
+    order, origin, span, cells, levels = (current[name] for name in ("order", "origin", "span", "cells", "levels"))
+    velocity, radius, identifier = (current[name][order] for name in ("velocity", "radius", "identifier"))
+    if previous:
+        # The continuing particles come first here: store how far each is from where the previous frame predicts it.
+        continued = np.isin(previous["identifier"][previous["order"]], identifier)
+        count = continued.sum()
+        guess = (previous["origin"] + previous["cells"][continued] * previous["span"] / 65535
+                 + (previous["levels"][continued].astype(float) - 128 + levels[:count] - 128) * VELOCITY_STEP / 2 * (current["time"] - previous["time"]))
+        difference = (cells[:count] - np.floor((guess - origin) / span * 65535 + 0.5).astype(np.int64) + 32768) % 65536 - 32768
+        cells = cells.copy()
+        cells[:count] = np.where(difference >= 0, 2 * difference, -2 * difference - 1)  # zigzag: small numbers for both signs
+    width = math.isqrt(len(order) - 1) + 1
+    images = {}
+    for name, values in (("high", cells >> 8), ("low", cells & 255), ("velocity", levels)):
+        image = np.zeros((math.ceil(len(order) / width) * width, 3), "u1")
+        image[:len(order)] = values
+        file = io.BytesIO()
+        Image.fromarray(image.reshape(-1, width, 3)).save(file, "WEBP", lossless=True)
+        images[name] = base64.b64encode(file.getvalue()).decode()
+    block = [np.rint(radius / radius.max() * 255).astype("u1")]
     if following:
-        next_id, next_position, next_velocity = following["identifier"], following["position"], following["velocity"]
-        next_speed, next_radius, next_birth, next_visible = (following[name] for name in ("speed", "radius", "birth", "visible"))
-        duration = following["time"] - time
-        sorter = np.argsort(next_id)
-        match = sorter[np.minimum(np.searchsorted(next_id, identifier[visible], sorter=sorter), len(next_id) - 1)]
-        found = next_id[match] == identifier[visible]
-        end = np.where(found[:, None], next_position[match], start + velocity[visible] * duration)
-        end_speed = np.where(found, next_speed[match], start_speed)
-        # Seen in the next frame only: born in between, or buried until then.
-        extra = next_visible[~np.isin(next_id[next_visible], identifier[visible])]
-        sorter = np.argsort(identifier)
-        match = sorter[np.minimum(np.searchsorted(identifier, next_id[extra], sorter=sorter), len(identifier) - 1)]
-        found = identifier[match] == next_id[extra]
-        start = np.concatenate([start, np.where(found[:, None], position[match], next_position[extra] - next_velocity[extra] * duration)])
-        end = np.concatenate([end, next_position[extra]])
-        start_speed = np.concatenate([start_speed, np.where(found, speed[match], next_speed[extra])])
-        end_speed = np.concatenate([end_speed, next_speed[extra]])
-        size = np.concatenate([size, next_radius[extra]])
-        appears = np.concatenate([appears, np.where(found, 0, np.clip(np.rint((next_birth[extra] - time) / duration * 255), 1, 255))])
-    max_speed = min(float(max(start_speed.max(), end_speed.max())) or 1.0, 15.0)  # m/s; faster ones are red anyway
-    origin = start.min(0)
-    span = np.full(3, max(65535 * size.min() / 2, np.ptp(start, axis=0).max()))  # position step: half the smallest radius
-    cells = np.rint((start - origin) / span * 65535).astype("<u2")
-    # Morton order puts neighbours together, so the deltas are small and compress well.
-    morton = np.zeros(len(cells), np.uint64)
-    for axis in range(3):
-        spread = cells[:, axis].astype(np.uint64)
-        for shift, mask in ((32, 0x1F00000000FFFF), (16, 0x1F0000FF0000FF), (8, 0x100F00F00F00F00F),
-                            (4, 0x10C30C30C30C30C3), (2, 0x1249249249249249)):
-            spread = (spread | spread << np.uint64(shift)) & np.uint64(mask)
-        morton |= spread << np.uint64(axis)
-    order = np.argsort(morton, kind="stable")
-    # 64 levels of the square root: finer steps for slow particles (the shader squares it back)
-    level = lambda values: np.rint(np.rint(np.sqrt(np.minimum(values / max_speed, 1)) * 63) * 255 / 63).astype("u1")
-    steps = np.diff(cells[order], axis=0, prepend=np.zeros((1, 3), "<u2"))  # uint16 wraps around
-    speed_bytes = level(start_speed[order])
-    columns = [part for axis in range(3) for part in (steps[:, axis].astype("u1"), (steps[:, axis] >> 8).astype("u1"))]
-    columns += [np.diff(speed_bytes, prepend=np.uint8(0)), np.rint(size[order] / size.max() * 255).astype("u1")]
-    packed = gzip.compress(b"".join(column.tobytes() for column in columns), 6)  # 9 is 15x slower here and no smaller
-    moves = np.clip(np.rint((end - start)[order] / 0.02), -127, 127).astype("i1")  # 2 cm steps
-    motion = moves.T.tobytes() + level(end_speed[order]).tobytes() + appears[order].astype("u1").tobytes()
-    return {"time": time, "total": len(position), "count": len(order), "origin": origin.tolist(), "span": span.tolist(),
-            "maxRadius": float(size.max()), "maxSpeed": max_speed, "particles": base64.b64encode(packed).decode(),
-            "motion": base64.b64encode(gzip.compress(motion, 6)).decode()}
+        continues = np.isin(identifier, following["identifier"][following["order"]])
+        # 2: buried in both frames around the gap, so not drawn during it
+        block.append(np.where(continues, 1, np.where(np.isin(order, current["visible"]), 0, 2)).astype("u1"))
+        born = following["birth"][following["order"][continues.sum():]] - current["time"]
+        # never 0: a new particle stays hidden on the paused frame, where its position is only an estimate
+        block.append(np.clip(np.rint(born / (following["time"] - current["time"]) * 255), 1, 255).astype("u1"))
+    return {"time": current["time"], "total": len(current["position"]), "count": len(order), "origin": origin.tolist(),
+            "span": span.tolist(), "maxRadius": float(radius.max()),
+            "maxSpeed": min(float(np.linalg.norm(velocity, axis=1).max()) or 1.0, MAX_COLOR_SPEED), "delta": previous is not None, **images,
+            "block": base64.b64encode(gzip.compress(np.concatenate(block).tobytes(), 6)).decode()}
 
 window = Toplevel(root)  # exporting all frames takes a while
 window.title(TITLE)
@@ -1045,19 +1099,44 @@ window.protocol("WM_DELETE_WINDOW", lambda: os._exit(0))  # closing the window c
 
 try:
     packed_frames, low, high, motions, passings = [], np.full(3, np.inf), np.full(3, -np.inf), [], []
-    workers = min(8, os.cpu_count() or 1)  # each one holds a frame in memory
-    pool = ThreadPoolExecutor(workers)  # numpy and gzip run outside Python's lock
+    pool = ThreadPoolExecutor(WORKERS)  # numpy, gzip and WebP run outside Python's lock
     waiting, reads, jobs, current = deque(frames), deque(), [], None
+    previous = None
+    slots = shown = np.zeros(0, np.int64)  # ids of the previous frame: in stored order, and the visible ones
     while waiting or reads:
-        while waiting and len(reads) < workers:
+        while waiting and len(reads) < WORKERS:
             reads.append(pool.submit(read_frame, waiting.popleft()))
         following = reads.popleft().result()
         if following:
+            # A particle keeps its place in the order from frame to frame; new ones go to the end, neighbours together
+            # (Morton order). Stored: visible now, or in the previous frame (the page needs where those went).
+            identifier, position = following["identifier"], following["position"]
+            wanted = np.union1d(identifier[following["visible"]], shown[np.isin(shown, identifier)])
+            kept = slots[np.isin(slots, wanted)]
+            sorter = np.argsort(identifier)
+            rows = lambda ids: sorter[np.searchsorted(identifier, ids, sorter=sorter)]
+            added = rows(np.setdiff1d(wanted, kept))
+            cells = ((position[added] - position.min(0)) / (np.ptp(position, axis=0).max() or 1) * 65535).astype(np.uint64)
+            morton = np.zeros(len(added), np.uint64)
+            for axis in range(3):
+                spread = cells[:, axis]
+                for shift, mask in ((32, 0x1F00000000FFFF), (16, 0x1F0000FF0000FF), (8, 0x100F00F00F00F00F),
+                                    (4, 0x10C30C30C30C30C3), (2, 0x1249249249249249)):
+                    spread = (spread | spread << np.uint64(shift)) & np.uint64(mask)
+                morton |= spread << np.uint64(axis)
+            following["order"] = np.concatenate([rows(kept), added[np.argsort(morton, kind="stable")]])
+            slots, shown = identifier[following["order"]], identifier[following["visible"]]
+            # Quantized here, as the next frame's prediction needs this frame's stored values.
+            order = following["order"]
+            following["origin"] = position[order].min(0)
+            following["span"] = np.full(3, max(65535 * following["radius"][order].min() * POSITION_STEP, np.ptp(position[order], axis=0).max()))
+            following["cells"] = np.rint((position[order] - following["origin"]) / following["span"] * 65535).astype("<u2")
+            following["levels"] = (np.clip(np.rint(following["velocity"][order] / VELOCITY_STEP), -127, 127) + 128).astype("u1")  # up to 127 steps
             if current:
-                jobs.append(pool.submit(pack_frame, current, following))
-            if len(jobs) > workers:
-                jobs[-workers - 1].result()  # packing must not fall behind reading
-            current = following
+                jobs.append(pool.submit(pack_frame, current, following, previous if len(jobs) % KEYFRAME_INTERVAL else None))
+            if len(jobs) > WORKERS:
+                jobs[-WORKERS - 1].result()  # packing must not fall behind reading
+            previous, current = current, following
             motions.append(current["transforms"])
             passings.append(current["passing"])
             low = np.minimum(low, current["position"].min(0))
@@ -1065,7 +1144,7 @@ try:
         progress["value"] = len(frames) - len(waiting) - len(reads)
         window.update()
     if current:
-        jobs.append(pool.submit(pack_frame, current, None))
+        jobs.append(pool.submit(pack_frame, current, None, previous if len(jobs) % KEYFRAME_INTERVAL else None))
     packed_frames = [job.result() for job in jobs]
     pool.shutdown()
     if not packed_frames:
@@ -1146,7 +1225,10 @@ try:
         "coords": encode(mesh.astype("<f4")), "triangles": encode(faces.astype("<u4")),
     }
     page = (PAGE.replace("__TITLE__", html.escape(dem.stem))
-            .replace("__MATERIAL__", particle_info).replace("__DATA__", json.dumps(payload).replace("<", "\\u003c")))
+            .replace("__MATERIAL__", particle_info)
+            .replace("__VELOCITY_STEP__", str(VELOCITY_STEP)).replace("__MAX_COLOR_SPEED__", str(MAX_COLOR_SPEED))
+            .replace("__PLAYBACK_FPS__", str(PLAYBACK_FPS)).replace("__EQUIPMENT_COLOR__", EQUIPMENT_COLOR)
+            .replace("__EQUIPMENT_OPACITY__", str(EQUIPMENT_OPACITY)).replace("__DATA__", json.dumps(payload).replace("<", "\\u003c")))
     Path(output).write_text(page, encoding="utf-8")
 except Exception as error:
     messagebox.showerror(TITLE, f"Não foi possível criar a prévia:\n{error}")
