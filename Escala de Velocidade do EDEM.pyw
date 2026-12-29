@@ -77,7 +77,7 @@ def poll(state):
     if state is not scan:
         return
     if "done" in state:
-        info.set(state["error"] if "error" in state else f"Velocidade máxima do modelo: {fmt(round(state['max'], 2))} m/s (escala até {state['top']}).")
+        info.set(state["error"] if "error" in state else f"Velocidade máxima do modelo: {fmt(round(state['max'], 2))} m/s, 99,5% até {fmt(round(state['usual'], 2))} m/s (escala até {state['top']}).")
         apply_btn.state(["!disabled"])
         draw_preview()
     else:
@@ -107,16 +107,18 @@ def run_scan(state, dem):
             rest = re.sub(r"\d+(?:[.,]\d+)?\s*t\s*/?\s*p?h\b", "", rest, flags=re.I)
             rest = re.sub(r"(\s*-\s*){2,}", " - ", rest).strip(" -")
             state["label"] = " - ".join(x for x in (" / ".join(mats), f"{fmt(round(rate * 3.6, 1))} T/h" if rate else "", rest) if x)
-        top = 0.0
+        top = usual = 0.0  # fastest particle; highest 99.5th percentile of a frame
         for p in sorted(data.glob("*.h5")):
             with h5py.File(p, "r") as f:
                 for ts in f["TimestepData"].values():
-                    for t in ts["ParticleTypes"].values():
-                        v = t["velocity"][:]
-                        if len(v):
-                            top = max(top, float(np.linalg.norm(v, axis=1).max()))
+                    speeds = [np.linalg.norm(t["velocity"][:], axis=1) for t in ts["ParticleTypes"].values() if len(t["velocity"])]
+                    if speeds:
+                        speeds = np.concatenate(speeds)
+                        top, usual = max(top, float(speeds.max())), max(usual, float(np.percentile(speeds, 99.5)))
         state["max"] = top
-        state["top"] = min(int(top + 0.5), 10)  # scale max is capped at 10 m/s
+        state["usual"] = usual
+        # Strays falling through gaps in the geometry don't set the scale: 2 m/s or more above the percentile, it is used.
+        state["top"] = min(int((usual + 0.5 if top - usual >= 2 else top) + 0.5), 10)  # scale max is capped at 10 m/s
     except Exception as e:
         state["error"] = f"Erro ao ler os resultados: {e}"
     state["done"] = True

@@ -44,7 +44,7 @@ Com a opção **Adicionar texto** marcada (o texto aparece na janela como pré-v
 
 **Salvar legenda aberta como modelo** (ativo quando o projeto foi escolhido em **Projeto aberto no EDEM**): lê a legenda de Velocity atual do EDEM Analyst (File > Export Config, acionado pela ferramenta, então vale também o que ainda não foi salvo) e a adiciona à lista de modelos, pedindo um nome, e seleciona também a posição da legenda se ela for uma das posições da lista. Se as cores já existirem em algum modelo, avisa e não adiciona. Há suporte a legendas de 5 ou 7 cores. Os modelos novos ficam em `%LOCALAPPDATA%\Edem Helper\velocity_templates.json`.
 
-Opção (ligada por padrão): define o máximo da escala como a velocidade máxima do modelo arredondada para inteiro, limitada a 10 m/s (mínimo 0), lida de todos os frames `<projeto>_data`. Desligada, só as cores são trocadas.
+Opção (ligada por padrão): define o máximo da escala como a velocidade máxima do modelo arredondada para inteiro, limitada a 10 m/s (mínimo 0), lida de todos os frames `<projeto>_data`. Partículas soltas (como as que caem por frestas da geometria) não definem a escala: se a máxima passar em 2 m/s ou mais da velocidade abaixo da qual estão 99,5% das partículas em cada frame, vale esta mais 0,5 m/s. Desligada, só as cores são trocadas.
 
 Requer o `h5py` (ver [Requisitos](#requisitos)).
 
