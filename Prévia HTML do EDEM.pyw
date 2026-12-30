@@ -652,7 +652,7 @@ const low = DATA.origin, span = DATA.span;
 const center = low.map((value, axis) => value + span[axis] / 2);
 const radius = Math.hypot(...span) / 2 || 1;
 const dot = (first, second) => first[0] * second[0] + first[1] * second[1] + first[2] * second[2];
-let right = [1, 0, 0], up = [0, 0, 1], back = [0, -1, 0], target = [...center], halfHeight = 1, cube, pending = false, fitted = false;
+let right = [0, 1, 0], up = [0, 0, 1], back = [1, 0, 0], target = [...center], halfHeight = 1, cube, pending = false, fitted = false;
 
 // Half height that fits the particle bounding box in the current view.
 function fitHeight() {
@@ -881,7 +881,7 @@ function addPlane(normal, point) {
 }
 
 cube = createViewCube({
-  frame: () => [[1, 0, 0], [0, 0, 1], [0, -1, 0]],
+  frame: () => [[0, 1, 0], [0, 0, 1], [1, 0, 0]],  // the front is seen from +X
   getCamera: () => [right, up, back],
   setCamera: (newRight, newUp, newBack) => { right = [...newRight]; up = [...newUp]; back = [...newBack]; redraw(); },
   startFit: () => {
