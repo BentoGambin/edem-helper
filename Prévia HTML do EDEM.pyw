@@ -25,6 +25,7 @@ KEYFRAME_INTERVAL = 10  # frames between full position images; larger: smaller f
 MAX_SPEED = 15  # m/s; highest recorded (faster particles are left out) and top of the colour legend
 LINEAR_DIAMETERS = 3  # initial, in the page: a particle that moves up to this many diameters between saved frames goes straight
 EXPLODE_FACTOR = 2  # a particle ever faster than this times the recorded maximum is deleted from when it first passes that maximum
+EXPLODE_TRAVEL = 20  # ... only if it moved less than this many diameters between its last two frames (a stuck one, not one flying away)
 PLAYBACK_FPS = 60  # initial, in the page: most particle updates per second while playing
 EQUIPMENT_COLOR = "#999999"  # initial, per material, in the page
 EQUIPMENT_OPACITY = 22  # initial, in %
@@ -1404,6 +1405,29 @@ def fast_particles(number: int) -> tuple[np.ndarray, np.ndarray]:
                 speeds.append(speed[fast])
     return np.concatenate(ids), np.concatenate(speeds)
 
+def stuck_particles(wanted: np.ndarray, numbers: list) -> np.ndarray:
+    """Those of these identifiers that moved less than EXPLODE_TRAVEL diameters between the last two frames they are in."""
+    seen = {identifier: [] for identifier in wanted.tolist()}  # (position, diameter), the last first
+    for number in reversed(numbers):
+        if all(len(places) == 2 for places in seen.values()):
+            break
+        with h5py.File(data / f"{number}.h5", "r") as frame:
+            for type_id, particle_type in next(iter(frame["TimestepData"].values()))["ParticleTypes"].items():
+                if "position" not in particle_type or not len(particle_type["position"]):
+                    continue
+                ids = particle_type["ids"][()].ravel().astype(np.int64) + int(type_id) * 10**10
+                rows = np.flatnonzero(np.isin(ids, wanted))
+                if len(rows):
+                    diameter = 2 * max(np.linalg.norm(s["pos"]) + s["physicalRadius"] for s in particle_type["spheres"][()])
+                    positions, scales = particle_type["position"][()], particle_type["scale"][()].ravel()
+                    for row in rows:
+                        places = seen[int(ids[row])]
+                        if len(places) < 2:
+                            places.append((positions[row], diameter * scales[row]))
+        window.update()
+    return np.array([identifier for identifier, places in seen.items()  # in a single frame: did not move
+                     if len(places) < 2 or np.linalg.norm(places[0][0] - places[1][0]) < EXPLODE_TRAVEL * places[0][1]], np.int64)
+
 def set_velocity_scale(chosen: list, bits: int, ceiling: float) -> None:
     """Lowers the top speed to the chosen frames' (see recorded_top), so that the same bits give a finer step."""
     global MAX_SPEED, VELOCITY_STEP, velocity_limit
@@ -1640,7 +1664,7 @@ try:
     ids = np.concatenate([frame_ids for frame_ids, speeds, number in found])
     speeds = np.concatenate([speeds for frame_ids, speeds, number in found])
     numbers = np.concatenate([np.full(len(frame_ids), number) for frame_ids, speeds, number in found])
-    exploded = np.isin(ids, ids[speeds > EXPLODE_FACTOR * MAX_SPEED])
+    exploded = np.isin(ids, stuck_particles(np.unique(ids[speeds > EXPLODE_FACTOR * MAX_SPEED]), every_frame))
     deleted_ids, first_fast = np.unique(ids[exploded], return_index=True)  # the frames are in order
     deleted_from = numbers[exploded][first_fast]
     progress["maximum"], progress["value"] = len(frames), 0
