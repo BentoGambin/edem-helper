@@ -415,6 +415,8 @@ void main() {
   vec3 line = start + move * fraction;
   float rest = 1.0 - fraction;
   vec3 point = start + move * fraction * fraction * (3.0 - 2.0 * fraction) + duration * fraction * rest * (startVelocity * rest - endVelocity * fraction);
+  // a velocity clipped at the last level (only in pages updated from old exports) would bend the curve wrongly
+  if (any(greaterThanEqual(abs(startLevel - 128.0), vec3(__VELOCITY_LIMIT__.0))) || any(greaterThanEqual(abs(endLevel - 128.0), vec3(__VELOCITY_LIMIT__.0)))) point = line;
   if (length(move) <= straight * 2.0 * marks.y * maxRadius) point = line;  // short moves: the curve only adds wobble
   gl_Position = project(point);
   gl_PointSize = max(1.0, grow * marks.y * maxRadius * canvasHeight / halfHeight);
@@ -1232,15 +1234,56 @@ except ImportError:
     messagebox.showerror(TITLE, "Esta ferramenta precisa do h5py e do Pillow.\nInstale com:  pip install h5py pillow")
     raise SystemExit
 
+ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;.=>?@^_`{|}~"  # see bytes() in PAGE
+
+def fill_page(title: str, material: str, data_json: str) -> str:
+    """The template with one export's content; title and material are HTML, data_json the DATA object."""
+    return (PAGE.replace("__TITLE__", title)
+            .replace("__ALPHABET__", ALPHABET).replace("__MATERIAL__", material)
+            .replace("__VELOCITY_STEP__", str(VELOCITY_STEP)).replace("__MAX_COLOR_SPEED__", str(MAX_SPEED))
+            .replace("__VELOCITY_LIMIT__", str(velocity_limit))
+            .replace("__PLAYBACK_FPS__", str(PLAYBACK_FPS)).replace("__LINEAR_DIAMETERS__", str(LINEAR_DIAMETERS))
+            .replace("__EQUIPMENT_COLOR__", EQUIPMENT_COLOR).replace("__EQUIPMENT_OPACITY__", str(EQUIPMENT_OPACITY))
+            .replace("__DATA__", data_json))
+
+def update_page(old: str) -> str:
+    """An exported page rebuilt on the current template, keeping its frames, material table and notes."""
+    global VELOCITY_STEP, MAX_SPEED, velocity_limit
+    found = [re.search(pattern, old, re.DOTALL) for pattern in (
+        r"<title>(.*?)</title>", r"<summary>Material das partículas</summary>(.*?)</details>", r'id="notes">(.*?)</script>',
+        r"\(startLevel - 128\.0\) \* ([\d.e+-]+)", r"speedMax = Math\.min\(value, ([\d.e+-]+)\)", r"const DATA = (?=\{)")]
+    if not all(found):
+        raise ValueError("não é uma prévia criada por esta ferramenta, ou é de uma versão antiga demais")
+    title, material, notes, step, top, data_start = found
+    data_json = old[data_start.end():json.JSONDecoder().raw_decode(old, data_start.end())[1]]
+    if '"velocityHigh"' not in data_json:
+        raise ValueError("prévia de uma versão antiga demais: exporte o projeto de novo")
+    VELOCITY_STEP, MAX_SPEED = float(step[1]), float(top[1])
+    velocity_limit = round(MAX_SPEED / VELOCITY_STEP) + 1
+    before, after = fill_page(title[1], material[1], data_json).split('id="notes">[]<', 1)
+    return before + 'id="notes">' + notes[1] + "<" + after
+
 last_dem_file = Path(os.environ["LOCALAPPDATA"]) / "Edem Helper" / "last_preview_dem.txt"  # the dialog starts in its folder
 last_folder = Path(last_dem_file.read_text(encoding="utf-8")).parent if last_dem_file.is_file() else None
-dem = filedialog.askopenfilename(title="Selecione o projeto do EDEM", filetypes=[("Projeto do EDEM", "*.dem")],
+dem = filedialog.askopenfilename(title="Selecione o projeto do EDEM, ou uma prévia HTML para atualizar",
+                                 filetypes=[("Projeto do EDEM ou prévia HTML", "*.dem *.html")],
                                  initialdir=last_folder if last_folder and last_folder.is_dir() else None)
 if not dem:
     raise SystemExit
 dem = Path(dem)
 last_dem_file.parent.mkdir(parents=True, exist_ok=True)
 last_dem_file.write_text(str(dem), encoding="utf-8")
+if dem.suffix.lower() == ".html":  # new interface, same data: no project needed
+    try:
+        page = update_page(dem.read_text(encoding="utf-8"))
+        output = filedialog.asksaveasfilename(title="Salvar prévia atualizada como", initialdir=dem.parent, initialfile=dem.name,
+                                              defaultextension=".html", filetypes=[("Página HTML", "*.html")])
+        if output:
+            Path(output).write_text(page, encoding="utf-8")
+            os.startfile(output)
+    except Exception as error:
+        messagebox.showerror(TITLE, f"Não foi possível atualizar a prévia:\n{error}")
+    raise SystemExit
 data = dem.parent / f"{dem.stem}_data"
 frames = sorted((int(p.stem) for p in data.glob("*.h5") if p.stem.isdigit()))
 if not frames:
@@ -1268,7 +1311,6 @@ if analyst.is_file():
 # by name, numbers inside it compared as numbers
 sensors.sort(key=lambda sensor: [int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", sensor["name"])])
 
-ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;.=>?@^_`{|}~"  # see bytes() in PAGE
 
 def encode(data: bytes) -> str:
     """Base85 for the page, 7% smaller than base64. In numpy: base64.b85encode is slow Python."""
@@ -1822,11 +1864,7 @@ try:
         "depth": float(np.linalg.norm(np.ptp(np.concatenate([mesh, [low, high, *reached]]), axis=0))) * 4,
         "coords": encode(mesh.astype("<f4").tobytes()), "triangles": encode(faces.astype("<u4").tobytes()),
     }
-    page = (PAGE.replace("__TITLE__", html.escape(dem.stem))
-            .replace("__ALPHABET__", ALPHABET).replace("__MATERIAL__", particle_info)
-            .replace("__VELOCITY_STEP__", str(VELOCITY_STEP)).replace("__MAX_COLOR_SPEED__", str(MAX_SPEED))
-            .replace("__PLAYBACK_FPS__", str(PLAYBACK_FPS)).replace("__LINEAR_DIAMETERS__", str(LINEAR_DIAMETERS)).replace("__EQUIPMENT_COLOR__", EQUIPMENT_COLOR)
-            .replace("__EQUIPMENT_OPACITY__", str(EQUIPMENT_OPACITY)).replace("__DATA__", json.dumps(payload).replace("<", "\\u003c")))
+    page = fill_page(html.escape(dem.stem), particle_info, json.dumps(payload).replace("<", "\\u003c"))
     Path(output).write_text(page, encoding="utf-8")
 except Exception as error:
     messagebox.showerror(TITLE, f"Não foi possível criar a prévia:\n{error}")
