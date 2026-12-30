@@ -24,6 +24,7 @@ KEEP_BURIED = False  # also record buried particles, so that section cuts are no
 KEYFRAME_INTERVAL = 10  # frames between full position images; larger: smaller file, slower jumps in the timeline
 MAX_SPEED = 15  # m/s; highest recorded (faster particles are left out) and top of the colour legend
 LINEAR_DIAMETERS = 3  # initial, in the page: a particle that moves up to this many diameters between saved frames goes straight
+EXPLODE_FACTOR = 2  # a particle ever faster than this times the recorded maximum is deleted from when it first passes that maximum
 PLAYBACK_FPS = 60  # initial, in the page: most particle updates per second while playing
 EQUIPMENT_COLOR = "#999999"  # initial, per material, in the page
 EQUIPMENT_OPACITY = 22  # initial, in %
@@ -449,7 +450,7 @@ function buffer(target, data) {
 // Each frame: lossless WebPs, one pixel per particle (R, G, B = x, y, z): high and low bytes of the uint16 position, and the
 // velocity (int16 steps around 128, also in two images: the high one is blank up to 127 steps). Unless the frame is a full one, the position of a particle that continues is stored as the
 // difference (zigzag) from where the previous frame's position and both velocities put it. A gzipped block has, per particle, the radius and what happens in the next frame
-// (0 leaves, 1 continues, 2 hidden until then), and the moment of appearance of the next frame's new particles. The ones
+// (0 leaves, 1 continues, 2 hidden until then, 3 stays put: not recorded next), and the moment of appearance of the next frame's new particles. The ones
 // that continue come first there, in the same order.
 async function pixels(text) {  // RGBA bytes, exactly as stored
   const image = await createImageBitmap(new Blob([bytes(text)], {type: "image/webp"}), {colorSpaceConversion: "none", premultiplyAlpha: "none"});
@@ -501,7 +502,7 @@ async function decode(index) {
     for (let axis = 0; axis < 3; axis++) {
       const velocity = here.velocity[4 * particle + axis];
       words[4 * particle + axis] = here.words[3 * particle + axis];
-      motion[9 * particle + axis] = Math.round((state === 1 ? position(next, following, slot, axis) - position(here, frame, particle, axis) : (velocity - 128) * __VELOCITY_STEP__ * duration) / 0.0005);
+      motion[9 * particle + axis] = Math.round((state === 1 ? position(next, following, slot, axis) - position(here, frame, particle, axis) : state === 3 ? 0 : (velocity - 128) * __VELOCITY_STEP__ * duration) / 0.0005);
       motion[9 * particle + 3 + axis] = velocity;
       motion[9 * particle + 6 + axis] = state === 1 ? next.velocity[4 * slot + axis] : velocity;
     }
@@ -1278,7 +1279,7 @@ def read_frame(frame_number: int) -> dict | None:
     buried[by_key] = hidden
     sorter = np.argsort(identifier)
     visible = np.flatnonzero(~buried)
-    return {"time": time, "setup_index": setup_index, "kinds": kinds, "transforms": transforms, "position": position,
+    return {"number": frame_number, "time": time, "setup_index": setup_index, "kinds": kinds, "transforms": transforms, "position": position,
             "velocity": velocity, "radius": radius, "identifier": identifier, "birth": birth, "visible": visible, "passing": passing, "sorter": sorter, "sorted": identifier[sorter]}
 
 def pack_frame(current: dict, following: dict | None, previous: dict | None) -> dict:
@@ -1305,8 +1306,10 @@ def pack_frame(current: dict, following: dict | None, previous: dict | None) -> 
     block = [np.rint(radius / radius.max() * 255).astype("u1")]
     if following:
         continues = np.isin(identifier, following["identifier"][following["order"]])
-        # 2: buried in both frames around the gap, so not drawn during it
-        block.append(np.where(continues, 1, np.where(np.isin(order, current["visible"]), 0, 2)).astype("u1"))
+        # 2: buried in both frames around the gap, so not drawn during it. 3: still in the simulation but not recorded next
+        # (too fast), so it holds its place: moved by its velocity it would overshoot and jump back
+        gone = np.where(np.isin(identifier, following["identifier"]), 3, 0)
+        block.append(np.where(continues, 1, np.where(np.isin(order, current["visible"]), gone, 2)).astype("u1"))
         new = following["order"][continues.sum():]
         born = following["birth"][new] - current["time"]
         # never 0: a new particle stays hidden on the paused frame, where its position is only an estimate
@@ -1339,7 +1342,12 @@ def order_frame(current: dict | None, following: dict, upcoming: dict | None) ->
             if other is current:
                 kept = row[other["order"]]
     speed = np.linalg.norm(following["velocity"], axis=1)
-    wanted[speed > max(MAX_SPEED, speed[wanted].min())] = False  # too fast: not recorded (at least one stays)
+    drop = speed > MAX_SPEED  # too fast: not recorded
+    if len(deleted_ids):
+        at = np.minimum(np.searchsorted(deleted_ids, following["identifier"]), len(deleted_ids) - 1)
+        drop |= (deleted_ids[at] == following["identifier"]) & (deleted_from[at] <= following["number"])
+    if not drop[wanted].all():  # at least one stays: an empty frame cannot be packed
+        wanted[drop] = False
     kept = kept[kept >= 0]
     kept = kept[wanted[kept]]
     wanted[kept] = False
@@ -1380,6 +1388,21 @@ def recorded_top(peaks: list, ceiling: float) -> float:
     if fastest - usual >= 2:
         fastest = usual + 0.5
     return min(ceiling, math.ceil(10 * fastest) / 10) if fastest else ceiling
+
+# Deleted particles (see EXPLODE_FACTOR): their identifiers, sorted, and the frame each one is gone from. Set on export.
+deleted_ids, deleted_from = np.zeros(0, np.int64), np.zeros(0, np.int64)
+
+def fast_particles(number: int) -> tuple[np.ndarray, np.ndarray]:
+    """Identifiers (as in read_frame) and speeds of a frame's particles faster than the recorded maximum."""
+    ids, speeds = [np.zeros(0, np.int64)], [np.zeros(0)]
+    with h5py.File(data / f"{number}.h5", "r") as frame:
+        for type_id, particle_type in next(iter(frame["TimestepData"].values()))["ParticleTypes"].items():
+            if "velocity" in particle_type and len(particle_type["velocity"]):
+                speed = np.linalg.norm(particle_type["velocity"][()], axis=1)
+                fast = speed > MAX_SPEED
+                ids.append(particle_type["ids"][()].ravel()[fast].astype(np.int64) + int(type_id) * 10**10)
+                speeds.append(speed[fast])
+    return np.concatenate(ids), np.concatenate(speeds)
 
 def set_velocity_scale(chosen: list, bits: int, ceiling: float) -> None:
     """Lowers the top speed to the chosen frames' (see recorded_top), so that the same bits give a finer step."""
@@ -1597,7 +1620,7 @@ if not output:
 reader.shutdown(cancel_futures=True)
 estimator.shutdown(cancel_futures=True)  # it writes the same settings: wait before setting them
 POSITION_STEP, bits, ceiling, KEYFRAME_INTERVAL, first, last, every, KEEP_BURIED = confirmed
-frames = [number for number in frames if first <= number <= last][::every]
+every_frame, frames = frames, [number for number in frames if first <= number <= last][::every]
 set_velocity_scale(frames, bits, ceiling)
 
 window = Toplevel(root)  # exporting all frames takes a while
@@ -1608,6 +1631,20 @@ progress.pack(padx=20, pady=20)
 window.protocol("WM_DELETE_WINDOW", lambda: os._exit(0))  # closing the window cancels
 
 try:
+    # Exploded particles (see EXPLODE_FACTOR), looked for in all the results, chosen or not.
+    progress["maximum"], found = len(every_frame), []
+    for number in every_frame:
+        found.append((*fast_particles(number), number))
+        progress["value"] = len(found)
+        window.update()
+    ids = np.concatenate([frame_ids for frame_ids, speeds, number in found])
+    speeds = np.concatenate([speeds for frame_ids, speeds, number in found])
+    numbers = np.concatenate([np.full(len(frame_ids), number) for frame_ids, speeds, number in found])
+    exploded = np.isin(ids, ids[speeds > EXPLODE_FACTOR * MAX_SPEED])
+    deleted_ids, first_fast = np.unique(ids[exploded], return_index=True)  # the frames are in order
+    deleted_from = numbers[exploded][first_fast]
+    progress["maximum"], progress["value"] = len(frames), 0
+
     packed_frames, low, high, motions, passings = [], np.full(3, np.inf), np.full(3, -np.inf), [], []
     pool = ThreadPoolExecutor(WORKERS)  # numpy, gzip and WebP run outside Python's lock
     waiting, reads, jobs, current = deque(frames), deque(), [], None
