@@ -24,6 +24,7 @@ KEEP_BURIED = False  # also record buried particles, so that section cuts are no
 KEYFRAME_INTERVAL = 10  # frames between full position images; larger: smaller file, slower jumps in the timeline
 MAX_SPEED = 15  # m/s; highest recorded (faster particles are left out) and top of the colour legend
 LINEAR_DIAMETERS = 3  # initial, in the page: a particle that moves up to this many diameters between saved frames goes straight
+LINEAR_ANGLE = 25  # degrees; a particle whose velocity turns more than this between saved frames goes along two straight lines
 EXPLODE_FACTOR = 2  # a particle ever faster than this times the recorded maximum is deleted from when it first passes that maximum
 EXPLODE_TRAVEL = 20  # ... only if it moved less than this many diameters between its last two frames (a stuck one, not one flying away)
 PLAYBACK_FPS = 60  # initial, in the page: most particle updates per second while playing
@@ -104,7 +105,7 @@ body.nonotes .note{display:none}
 <button id="save" title="Na primeira vez, selecione este mesmo arquivo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM7 3v6h8V3M7 21v-7h10v7"/></svg>Salvar notas</button>
 <button id="notesToggle" hidden>Esconder notas</button>
 <label style="display:block">Atualizações por segundo <input id="fps" type="number" min="1" max="240" value="__PLAYBACK_FPS__" style="width:4em" title="Máximo de atualizações das partículas por segundo na reprodução"></label>
-<label style="display:block">Movimento reto até <input id="straight" type="number" min="0" step="0.5" value="__LINEAR_DIAMETERS__" style="width:4em" title="A partícula que se move até este número de diâmetros entre dois frames salvos segue em linha reta; acima disso, em curva"> diâmetros</label>
+<label style="display:block">Movimento reto até <input id="straight" type="number" min="0" step="0.5" value="__LINEAR_DIAMETERS__" style="width:4em" title="A partícula que se move até este número de diâmetros entre dois frames salvos segue em linha reta; acima disso, em curva. Se a velocidade muda de direção em mais de __LINEAR_ANGLE__°, segue em duas retas"> diâmetros</label>
 </div>
 <div id="legend"><div>Velocidade (m/s)<div style="display:flex;gap:8px;margin-top:6px"><div id="bar"></div><div id="ticks"><input id="speedMax" inputmode="decimal" title="Velocidade da cor vermelha: clique para mudar"></div></div></div></div>
 <div id="player"><button id="play">▶ Reproduzir</button><span id="track"><input type="range" id="slider" min="0" step="1" title="Botão direito: definir o início da reprodução"><span id="startMark" hidden></span></span><span id="clock"></span>
@@ -413,15 +414,23 @@ uniform float fraction, duration, straight; uniform vec3 boxLow, boxHigh;
 uniform vec3 origin, span; uniform float maxRadius, speedMax, canvasHeight, grow;
 out vec3 color;
 void main() {
-  // cubic path: from the position and velocity of this frame to those of the next one
+  // path from this frame to the next one, by how much the velocity turns: two lines, a straight one or a cubic
   vec3 start = origin + position * span, move = travel * 0.0005;
   vec3 startVelocity = (startLevel - 128.0) * __VELOCITY_STEP__, endVelocity = (endLevel - 128.0) * __VELOCITY_STEP__;
   vec3 line = start + move * fraction;
   float rest = 1.0 - fraction;
   vec3 point = start + move * fraction * fraction * (3.0 - 2.0 * fraction) + duration * fraction * rest * (startVelocity * rest - endVelocity * fraction);
-  // a velocity clipped at the last level (only in pages updated from old exports) would bend the curve wrongly
+  // Turned: along the first velocity until an impact, then along the last one. The impact time is the one that best closes
+  // the gap (least squares); what is left of the gap is spread over the interval, so both saved positions are exact.
+  // Below 2 levels of speed the direction is only rounding noise.
+  if (dot(startVelocity, endVelocity) < cos(radians(float(__LINEAR_ANGLE__))) * length(startVelocity) * length(endVelocity)
+      && max(length(startLevel - 128.0), length(endLevel - 128.0)) > 2.0) {
+    vec3 before = startVelocity * duration, after = endVelocity * duration, turn = before - after;
+    float impact = clamp(dot(move - after, turn) / max(dot(turn, turn), 1e-12), 0.0, 1.0);
+    point = start + before * min(fraction, impact) + after * max(fraction - impact, 0.0) + (move - before * impact - after * (1.0 - impact)) * fraction;
+  } else if (length(move) <= straight * 2.0 * marks.y * maxRadius) point = line;  // short moves: the curve only adds wobble
+  // a velocity clipped at the last level (only in pages updated from old exports) would bend the path wrongly
   if (any(greaterThanEqual(abs(startLevel - 128.0), vec3(__VELOCITY_LIMIT__.0))) || any(greaterThanEqual(abs(endLevel - 128.0), vec3(__VELOCITY_LIMIT__.0)))) point = line;
-  if (length(move) <= straight * 2.0 * marks.y * maxRadius) point = line;  // short moves: the curve only adds wobble
   gl_Position = project(point);
   gl_PointSize = max(1.0, grow * marks.y * maxRadius * canvasHeight / halfHeight);
   float level = clamp(mix(length(startVelocity), length(endVelocity), fraction) / speedMax, 0.0, 1.0) * 4.0;
@@ -1263,6 +1272,7 @@ def fill_page(title: str, material: str, data_json: str) -> str:
             .replace("__VELOCITY_STEP__", str(VELOCITY_STEP)).replace("__MAX_COLOR_SPEED__", str(MAX_SPEED))
             .replace("__VELOCITY_LIMIT__", str(velocity_limit))
             .replace("__PLAYBACK_FPS__", str(PLAYBACK_FPS)).replace("__LINEAR_DIAMETERS__", str(LINEAR_DIAMETERS))
+            .replace("__LINEAR_ANGLE__", str(LINEAR_ANGLE))
             .replace("__EQUIPMENT_COLOR__", EQUIPMENT_COLOR).replace("__EQUIPMENT_OPACITY__", str(EQUIPMENT_OPACITY))
             .replace("__DATA__", data_json))
 
@@ -1285,24 +1295,44 @@ def update_page(old: str) -> str:
 
 last_dem_file = Path(os.environ["LOCALAPPDATA"]) / "Edem Helper" / "last_preview_dem.txt"  # the dialog starts in its folder
 last_folder = Path(last_dem_file.read_text(encoding="utf-8")).parent if last_dem_file.is_file() else None
-dem = filedialog.askopenfilename(title="Selecione o projeto do EDEM, ou uma prévia HTML para atualizar",
-                                 filetypes=[("Projeto do EDEM ou prévia HTML", "*.dem *.html")],
-                                 initialdir=last_folder if last_folder and last_folder.is_dir() else None)
-if not dem:
+chosen = filedialog.askopenfilenames(title="Selecione o projeto do EDEM, ou uma ou mais prévias HTML para atualizar",
+                                     filetypes=[("Projeto do EDEM ou prévia HTML", "*.dem *.html")],
+                                     initialdir=last_folder if last_folder and last_folder.is_dir() else None)
+if not chosen:
     raise SystemExit
-dem = Path(dem)
+chosen = [Path(name) for name in chosen]
+dem = chosen[0]
 last_dem_file.parent.mkdir(parents=True, exist_ok=True)
 last_dem_file.write_text(str(dem), encoding="utf-8")
-if dem.suffix.lower() == ".html":  # new interface, same data: no project needed
-    try:
-        page = update_page(dem.read_text(encoding="utf-8"))
-        output = filedialog.asksaveasfilename(title="Salvar prévia atualizada como", initialdir=dem.parent, initialfile=dem.name,
-                                              defaultextension=".html", filetypes=[("Página HTML", "*.html")])
-        if output:
-            Path(output).write_text(page, encoding="utf-8")
-            os.startfile(output)
-    except Exception as error:
-        messagebox.showerror(TITLE, f"Não foi possível atualizar a prévia:\n{error}")
+pages = [path for path in chosen if path.suffix.lower() == ".html"]
+if pages:  # new interface, same data: no project needed
+    if len(pages) < len(chosen):
+        messagebox.showerror(TITLE, "O projeto .dem deve ser escolhido sozinho.")
+        raise SystemExit
+    replace = messagebox.askyesnocancel(TITLE, f"Substituir os arquivos originais ({len(pages)})?\n\n"
+                                        "Não: escolher onde salvar cada prévia atualizada.", default="yes")
+    if replace is None:
+        raise SystemExit
+    saved, failed = [], []
+    for path in pages:
+        try:
+            page = update_page(path.read_text(encoding="utf-8"))
+            output = path if replace else filedialog.asksaveasfilename(
+                title="Salvar prévia atualizada como", initialdir=path.parent, initialfile=path.name,
+                defaultextension=".html", filetypes=[("Página HTML", "*.html")])
+            if output:  # written aside first: a failure does not destroy the page being replaced
+                partial = Path(f"{output}.tmp")
+                partial.write_text(page, encoding="utf-8")
+                partial.replace(output)
+                saved.append(output)
+        except Exception as error:
+            failed.append(f"{path.name}: {error}")
+    if failed:
+        messagebox.showerror(TITLE, f"Prévias atualizadas: {len(saved)}. Não foi possível atualizar:\n" + "\n".join(failed))
+    if len(pages) == 1 and saved:
+        os.startfile(saved[0])
+    elif saved and not failed:
+        messagebox.showinfo(TITLE, f"Prévias atualizadas: {len(saved)}.")
     raise SystemExit
 data = dem.parent / f"{dem.stem}_data"
 frames = sorted((int(p.stem) for p in data.glob("*.h5") if p.stem.isdigit()))
