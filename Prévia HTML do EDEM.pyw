@@ -89,9 +89,11 @@ body.nonotes .note{display:none}
 #track{position:relative;display:flex}
 #startMark{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:#222;pointer-events:none}
 #clock{min-width:5em;text-align:right}
+#loading{display:block;color:#1d6fe0}
+#loading:empty{display:none}
 </style></head><body>
 <canvas></canvas>
-<div id="info"><b>__TITLE__</b><br><span id="subtitle"></span><br><label><input type="checkbox" id="mesh" checked> Equipamentos</label>
+<div id="info"><b>__TITLE__</b><br><span id="subtitle"></span><br><span id="loading"></span><label><input type="checkbox" id="mesh" checked> Equipamentos</label>
 <details id="sensors"><summary>Sensores</summary><label>Exibir <select id="sensorView"><option value="volume">Volume</option><option value="mesh">Malha</option><option value="">Ocultos</option></select></label> <input type="range" id="sensorOpacity" min="0" max="100" value="30" title="Opacidade dos sensores"><div id="sensorReadings"></div></details>
 <details id="planes" open hidden><summary>Planos de seção</summary><div id="planeList"></div></details>
 <details><summary>Materiais dos equipamentos (cor e opacidade)</summary><div id="groups"></div></details>
@@ -453,6 +455,8 @@ function buffer(target, data) {
 // difference (zigzag) from where the previous frame's position and both velocities put it. A gzipped block has, per particle, the radius and what happens in the next frame
 // (0 leaves, 1 continues, 2 hidden until then, 3 stays put: not recorded next), and the moment of appearance of the next frame's new particles. The ones
 // that continue come first there, in the same order.
+// Turns a frame into the arrays to draw. Its source also runs in a worker, so it uses nothing but its argument and bytes().
+function frameDecoder(frames) {
 async function pixels(text) {  // RGBA bytes, exactly as stored
   const image = await createImageBitmap(new Blob([bytes(text)], {type: "image/webp"}), {colorSpaceConversion: "none", premultiplyAlpha: "none"});
   const surface = new OffscreenCanvas(image.width, image.height).getContext("2d", {willReadFrequently: true});
@@ -461,7 +465,7 @@ async function pixels(text) {  // RGBA bytes, exactly as stored
 }
 const unpacked = [];
 const unpack = index => unpacked[index] ??= (async () => {
-  const frame = DATA.frames[index], before = DATA.frames[index - 1];
+  const frame = frames[index], before = frames[index - 1];
   const [[high, low, velocityLow, velocityHigh, block], previous] = await Promise.all([Promise.all([
     ...["high", "low", "velocity", "velocityHigh"].map(name => pixels(frame[name])),
     new Response(new Blob([bytes(frame.block)]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer().then(data => new Uint8Array(data))
@@ -488,7 +492,7 @@ const unpack = index => unpacked[index] ??= (async () => {
 // The particles drawn from one frame until the next: 8 bytes (uint16 x, y, z, uint8 appearance, radius) and 12 bytes
 // (int16 travel in 0.5 mm, int16 velocity here and there, 18 bytes) each.
 async function decode(index) {
-  const frame = DATA.frames[index], following = DATA.frames[index + 1];
+  const frame = frames[index], following = frames[index + 1];
   const [here, next] = await Promise.all([unpack(index), following && unpack(index + 1)]);
   delete unpacked[index];
   const own = frame.count, duration = following ? following.time - frame.time : 0;
@@ -521,6 +525,43 @@ async function decode(index) {
     particles[8 * particle + 6] = here.block[2 * own + slot - kept];
     particles[8 * particle + 7] = Math.round(next.block[slot] * following.maxRadius / maxRadius);
   }
+  return {count, maxRadius, particles, motion, until: following?.time};
+}
+return decode;
+}
+// Decoding is heavy: in a worker the animation stays smooth. Where the worker is blocked (some embedded viewers), here.
+const waiting = new Map();  // frame index -> {resolve, reject} of the worker's answer
+let worker, decodeHere;
+const here = index => (decodeHere ??= frameDecoder(DATA.frames))(index);
+function noWorker() {
+  worker = null;
+  for (const [index, {resolve, reject}] of waiting) here(index).then(resolve, reject);
+  waiting.clear();
+}
+try {
+  const code = `const DIGITS = new Uint8Array([${DIGITS}]); ${bytes}; ${frameDecoder}; let decode;
+    onmessage = async ({data}) => {
+      if (data.frames) { decode = frameDecoder(data.frames); return; }
+      try {
+        const result = await decode(data.index);
+        postMessage({index: data.index, result}, [result.particles.buffer, result.motion.buffer]);
+      } catch (error) { postMessage({index: data.index, error: String(error)}); }
+    };`;
+  worker = new Worker(URL.createObjectURL(new Blob([code], {type: "text/javascript"})));
+  worker.onerror = noWorker;
+  worker.onmessage = ({data}) => {
+    const {resolve, reject} = waiting.get(data.index);
+    waiting.delete(data.index);
+    data.error ? reject(new Error(data.error)) : resolve(data.result);
+  };
+  worker.postMessage({frames: DATA.frames});
+} catch { worker = null; }
+async function decode(index) {
+  const {count, maxRadius, particles, motion, until} = await (worker ? new Promise((resolve, reject) => {
+    waiting.set(index, {resolve, reject});
+    worker.postMessage({index});
+  }) : here(index));
+  const frame = DATA.frames[index];
   const particleBuffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, particleBuffer);
   gl.bufferData(gl.ARRAY_BUFFER, particles, gl.STATIC_DRAW);
@@ -529,7 +570,7 @@ async function decode(index) {
   gl.bufferData(gl.ARRAY_BUFFER, motion, gl.STATIC_DRAW);
   gl.bindVertexArray(particleArray);  // a redraw during the await above leaves the mesh one bound
   for (let location = 0; location < 5; location++) gl.enableVertexAttribArray(location);
-  return {...frame, count, maxRadius, buffer: particleBuffer, motionBuffer, until: following?.time};
+  return {...frame, count, maxRadius, buffer: particleBuffer, motionBuffer, until};
 }
 const cache = [];
 const load = index => cache[index] ??= decode(index);
@@ -1160,7 +1201,14 @@ notesToggle.addEventListener("click", () => showNotes(document.body.classList.co
 if (window.self !== window.top) saveButton.replaceWith(saveButton = Object.assign(document.createElement("div"), {textContent: "Para salvar as notas, abra o HTML no navegador."}));
 
 orbit(0.6, -0.4);
-show(wanted).then(async () => { for (let index = 0; index < DATA.frames.length; index++) await load(index); });
+show(wanted).then(async () => {  // then all the others, so that playback does not wait
+  const progress = document.getElementById("loading");
+  for (let index = 0; index < DATA.frames.length; index++) {
+    progress.textContent = "Carregando frames: " + index + "/" + DATA.frames.length;
+    await load(index);
+  }
+  progress.textContent = "";
+});
 new ResizeObserver(() => {  // the frame may start with no size, so fit on the first real one
   if (!canvas.clientWidth || !canvas.clientHeight) return;
   if (!fitted) { halfHeight = fitHeight(); fitted = true; }
