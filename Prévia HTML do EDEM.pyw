@@ -89,6 +89,9 @@ body.nonotes .note{display:none}
 #track{position:relative;display:flex}
 #startMark{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:#222;pointer-events:none}
 #clock{min-width:5em;text-align:right}
+#gravity{position:absolute;left:12px;bottom:12px;background:#fffc;border:1px solid #ccd;border-radius:6px;fill:#222;stroke:#222;font:12px "Segoe UI",sans-serif}
+#gravity[hidden]{display:none}
+#gravity text{stroke:none;text-anchor:middle}
 #loading{display:block;color:#1d6fe0}
 #loading:empty{display:none}
 </style></head><body>
@@ -106,6 +109,7 @@ body.nonotes .note{display:none}
 <div id="legend"><div>Velocidade (m/s)<div style="display:flex;gap:8px;margin-top:6px"><div id="bar"></div><div id="ticks"><input id="speedMax" inputmode="decimal" title="Velocidade da cor vermelha: clique para mudar"></div></div></div></div>
 <div id="player"><button id="play">▶ Reproduzir</button><span id="track"><input type="range" id="slider" min="0" step="1" title="Botão direito: definir o início da reprodução"><span id="startMark" hidden></span></span><span id="clock"></span>
 <select id="rate" title="Velocidade da reprodução"><option value="0.1">0,1×</option><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="1" selected>1×</option></select></div>
+<svg id="gravity" width="84" height="100" viewBox="-42 -42 84 100" hidden><title>Aceleração da gravidade</title><circle r="3"/><path id="gravityArrow" fill="none" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/><text y="50"></text></svg>
 <div id="menu" hidden><button id="noteAdd">Adicionar nota</button><button id="planeAdd">Criar Plano de Seção</button><button id="startSet"></button><button id="startReset">Redefinir início</button></div>
 <div id="arrows" hidden><svg width="96" height="96" viewBox="-48 -48 96 96"><g id="vertical"><title>Normal para cima e para baixo</title><path d="M0-46L11-30H4V-9H-4V-30H-11ZM0 46L11 30H4V9H-4V30H-11Z"/></g><g id="horizontal"><title>Normal para os lados</title><path d="M-46 0L-30-11V-4H-9V4H-30V11ZM46 0L30-11V-4H9V4H30V11Z"/></g></svg></div>
 <div id="noteEditor" hidden><textarea rows="3" placeholder="Texto da nota (vazio apaga)"></textarea><button id="noteOk">OK</button> <button id="noteCancel">Cancelar</button></div>
@@ -695,7 +699,18 @@ const low = DATA.origin, span = DATA.span;
 const center = low.map((value, axis) => value + span[axis] / 2);
 const radius = Math.hypot(...span) / 2 || 1;
 const dot = (first, second) => first[0] * second[0] + first[1] * second[1] + first[2] * second[2];
-let right = [0, 1, 0], up = [0, 0, 1], back = [1, 0, 0], target = [...center], halfHeight = 1, cube, pending = false, fitted = false;
+// The ground is where gravity points (+Z up without it); the front is seen from +X, or +Y if gravity is along X.
+const gravity = DATA.gravity ?? null;
+const SKY = gravity ? gravity.map(value => -value / Math.hypot(...gravity)) : [0, 0, 1];
+const ahead = Math.abs(SKY[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+const flat = ahead.map((value, axis) => value - SKY[axis] * dot(ahead, SKY));
+const FRONT = flat.map(value => value / Math.hypot(...flat));
+const SIDE = [SKY[1] * FRONT[2] - SKY[2] * FRONT[1], SKY[2] * FRONT[0] - SKY[0] * FRONT[2], SKY[0] * FRONT[1] - SKY[1] * FRONT[0]];
+if (gravity) {
+  document.getElementById("gravity").removeAttribute("hidden");
+  document.querySelector("#gravity text").textContent = "g " + Math.hypot(...gravity).toLocaleString("pt-BR", {maximumFractionDigits: 2}) + " m/s²";
+}
+let right = [...SIDE], up = [...SKY], back = [...FRONT], target = [...center], halfHeight = 1, cube, pending = false, fitted = false;
 
 // Half height that fits the particle bounding box in the current view.
 function fitHeight() {
@@ -837,6 +852,11 @@ function render() {
     element.style.left = (dot(offset, right) / (halfHeight * canvas.width / canvas.height) + 1) / 2 * canvas.clientWidth + "px";
     element.style.top = (1 - dot(offset, up) / halfHeight) / 2 * canvas.clientHeight + "px";
   }
+  if (gravity) {  // as seen: shorter the more it points towards or away from the viewer
+    const [x, y] = [dot(SKY, right), -dot(SKY, up)].map(value => -value), length = Math.hypot(x, y);
+    const tip = [32 * x, 32 * y], head = side => [tip[0] - 9 * (x + side * y * 0.7) / length, tip[1] - 9 * (y - side * x * 0.7) / length];
+    document.getElementById("gravityArrow").setAttribute("d", length > 0.15 ? `M0 0L${tip}M${head(1)}L${tip}L${head(-1)}` : "");
+  }
   saveButton.hidden = !notes.length && !unsaved;
   document.getElementById("notesToggle").hidden = !notes.length;
   cube.update();
@@ -924,7 +944,7 @@ function addPlane(normal, point) {
 }
 
 cube = createViewCube({
-  frame: () => [[0, 1, 0], [0, 0, 1], [1, 0, 0]],  // the front is seen from +X
+  frame: () => [SIDE, SKY, FRONT],
   getCamera: () => [right, up, back],
   setCamera: (newRight, newUp, newBack) => { right = [...newRight]; up = [...newUp]; back = [...newBack]; redraw(); },
   startFit: () => {
@@ -947,7 +967,7 @@ function rotate(vector, axis, angle) {
   return vector.map((value, index) => value * cos + cross[index] * sin + axis[index] * along);
 }
 function orbit(yaw, pitch) {
-  [right, up, back] = [right, up, back].map(vector => rotate(vector, [0, 0, 1], yaw));
+  [right, up, back] = [right, up, back].map(vector => rotate(vector, SKY, yaw));
   [up, back] = [up, back].map(vector => rotate(vector, right, pitch));
   redraw();
 }
@@ -1518,6 +1538,31 @@ def stuck_particles(wanted: np.ndarray, numbers: list) -> np.ndarray:
     return np.array([identifier for identifier, places in seen.items()  # in a single frame: did not move
                      if len(places) < 2 or np.linalg.norm(places[0][0] - places[1][0]) < EXPLODE_TRAVEL * places[0][1]], np.int64)
 
+def read_gravity(paths: list) -> list | None:
+    """The first non-zero vector stored under a name with "gravity" in these HDF5 files."""
+    for path in paths:
+        if not (path.is_file() and h5py.is_hdf5(path)):
+            continue
+        found = []
+        def look(name, item):
+            values = list(item.attrs.items())
+            if isinstance(item, h5py.Dataset) and "grav" in name.rsplit("/", 1)[-1].lower():
+                values.append((name, item[()]))
+            for key, value in values:
+                if "grav" in key.rsplit("/", 1)[-1].lower():
+                    try:
+                        vector = np.array(np.asarray(value).tolist(), float).ravel()
+                    except (TypeError, ValueError):
+                        continue
+                    if len(vector) == 3 and np.isfinite(vector).all() and vector.any():
+                        found.append(vector.tolist())
+        with h5py.File(path, "r") as file:
+            look("", file)
+            file.visititems(look)
+        if found:
+            return found[0]
+    return None
+
 def set_velocity_scale(chosen: list, bits: int, ceiling: float) -> None:
     """Lowers the top speed to the chosen frames' (see recorded_top), so that the same bits give a finer step."""
     global MAX_SPEED, VELOCITY_STEP, velocity_limit
@@ -1858,8 +1903,9 @@ try:
 
     mesh = np.concatenate(coords) if coords else np.zeros((0, 3))
     faces = np.concatenate(triangles) if triangles else np.zeros((0, 3))
+    gravity = read_gravity([data / f"{setup_index}.h5", dem, data / "0.h5"])
     payload = {
-        "groups": groups, "sensors": sensors, "moving": moving, "frames": packed_frames, "origin": low.tolist(), "span": np.maximum(high - low, 1e-9).tolist(),
+        "gravity": gravity, "groups": groups, "sensors": sensors, "moving": moving, "frames": packed_frames, "origin": low.tolist(), "span": np.maximum(high - low, 1e-9).tolist(),
         "top": max(1, round(top_speed)),  # rounded max of all frames, at most MAX_SPEED
         "depth": float(np.linalg.norm(np.ptp(np.concatenate([mesh, [low, high, *reached]]), axis=0))) * 4,
         "coords": encode(mesh.astype("<f4").tobytes()), "triangles": encode(faces.astype("<u4").tobytes()),
@@ -1870,6 +1916,8 @@ except Exception as error:
     messagebox.showerror(TITLE, f"Não foi possível criar a prévia:\n{error}")
     raise SystemExit
 window.destroy()
+if not gravity:
+    messagebox.showwarning(TITLE, "Gravidade não encontrada no projeto: a prévia usa Z para cima, sem a seta.")
 if ignored:
     messagebox.showwarning(TITLE, "Sensores ignorados (só os cilíndricos são suportados):\n" + "\n".join(ignored))
 
