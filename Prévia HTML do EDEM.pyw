@@ -13,16 +13,17 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from pathlib import Path
-from tkinter import PhotoImage, Tk, Toplevel, filedialog, messagebox, ttk
+from tkinter import BooleanVar, PhotoImage, Tk, Toplevel, filedialog, messagebox, ttk
 
 TITLE = "Prévia HTML do EDEM"
 
 # Settings (the first four are the defaults of the export window)
 POSITION_STEP = 0.25  # precision of the stored positions, as a fraction of the smallest particle radius; smaller: bigger file
 VELOCITY_BITS = 8  # per velocity component, the step being the top speed over the levels; more: bigger file
+KEEP_BURIED = False  # also record buried particles, so that section cuts are not hollow; much bigger file
 KEYFRAME_INTERVAL = 10  # frames between full position images; larger: smaller file, slower jumps in the timeline
-MAX_SPEED = 15  # m/s; highest recorded (faster particles move in a straight line) and top of the colour legend
-PLAYBACK_FPS = 45  # initial, in the page: most particle updates per second while playing
+MAX_SPEED = 15  # m/s; highest recorded (faster particles are left out) and top of the colour legend
+PLAYBACK_FPS = 60  # initial, in the page: most particle updates per second while playing
 EQUIPMENT_COLOR = "#999999"  # initial, per material, in the page
 EQUIPMENT_OPACITY = 22  # initial, in %
 WORKERS = min(8, os.cpu_count() or 1)  # frames processed at once, each one held in memory
@@ -64,24 +65,37 @@ details{margin-top:.7em}
 #menu{padding:4px}
 #menu button{border:0;background:none;padding:4px 8px;font:12px "Segoe UI",sans-serif;cursor:pointer}
 #menu button:hover{background:#e1e6ef}
+#arrows{position:absolute;z-index:6;transform:translate(-50%,-50%)}
+#arrows g{cursor:pointer;fill:#222;stroke:#fff;stroke-width:2;paint-order:stroke}
+#arrows g:hover{fill:#1d6fe0}
+.planeHandle{position:absolute;width:22px;height:22px;transform:translate(-50%,-50%);border-radius:50%;background:#1d6fe0;border:2px solid #fff;box-shadow:0 1px 4px #0006;cursor:grab;touch-action:none}
+.planeHandle svg{display:block;fill:#fff}
+.planeHandle b{position:absolute;left:24px;top:3px;font:bold 12px "Segoe UI",sans-serif;color:#1d6fe0;text-shadow:0 0 3px #fff}
+#planeList div{margin-top:4px;text-align:right}
+#planeList span{float:left;margin-right:12px}
+#planeList button{border:0;background:none;padding:0 2px;font:inherit;color:#1d6fe0;cursor:pointer}
 #noteEditor{top:30%;left:50%;transform:translateX(-50%);padding:8px}
 #noteEditor textarea{display:block;width:20em;margin-bottom:6px;font:inherit}
 #player{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);display:flex;gap:8px;align-items:center;background:#fffc;border:1px solid #ccd;border-radius:6px;padding:6px 10px;white-space:nowrap}
 #slider{width:35vw}
+#track{position:relative;display:flex}
+#startMark{position:absolute;top:-3px;bottom:-3px;width:2px;margin-left:-1px;background:#222;pointer-events:none}
 #clock{min-width:5em;text-align:right}
 </style></head><body>
 <canvas></canvas>
 <div id="info"><b>__TITLE__</b><br><span id="subtitle"></span><br><label><input type="checkbox" id="mesh" checked> Equipamentos</label>
 <details id="sensors"><summary>Sensores</summary><label>Exibir <select id="sensorView"><option value="volume">Volume</option><option value="mesh">Malha</option><option value="">Ocultos</option></select></label> <input type="range" id="sensorOpacity" min="0" max="100" value="30" title="Opacidade dos sensores"><div id="sensorReadings"></div></details>
+<details id="planes" open hidden><summary>Planos de seção</summary><div id="planeList"></div></details>
 <details><summary>Materiais dos equipamentos (cor e opacidade)</summary><div id="groups"></div></details>
 <details><summary>Material das partículas</summary>__MATERIAL__</details>
 <button id="save" title="Na primeira vez, selecione este mesmo arquivo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM7 3v6h8V3M7 21v-7h10v7"/></svg>Salvar notas</button>
 <label style="display:block">Atualizações por segundo <input id="fps" type="number" min="1" max="240" value="__PLAYBACK_FPS__" style="width:4em" title="Máximo de atualizações das partículas por segundo na reprodução"></label>
 </div>
 <div id="legend"><div>Velocidade (m/s)<br><label>Máx. <input id="speedMax" inputmode="decimal" size="4" title="Velocidade da cor vermelha"></label><div style="display:flex;gap:8px;margin-top:6px"><div id="bar"></div><div id="ticks"></div></div></div></div>
-<div id="player"><button id="play">▶ Reproduzir</button><input type="range" id="slider" min="0" step="1"><span id="clock"></span>
+<div id="player"><button id="play">▶ Reproduzir</button><span id="track"><input type="range" id="slider" min="0" step="1" title="Botão direito: definir o início da reprodução"><span id="startMark" hidden></span></span><span id="clock"></span>
 <select id="rate" title="Velocidade da reprodução"><option value="0.1">0,1×</option><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="1" selected>1×</option></select></div>
-<div id="menu" hidden><button id="noteAdd">Adicionar nota</button></div>
+<div id="menu" hidden><button id="noteAdd">Adicionar nota</button><button id="planeAdd">Criar Plano de Seção</button><button id="startSet"></button><button id="startReset">Redefinir início</button></div>
+<div id="arrows" hidden><svg width="96" height="96" viewBox="-48 -48 96 96"><g id="vertical"><title>Normal para cima e para baixo</title><path d="M0-46L11-30H4V-9H-4V-30H-11ZM0 46L11 30H4V9H-4V30H-11Z"/></g><g id="horizontal"><title>Normal para os lados</title><path d="M-46 0L-30-11V-4H-9V4H-30V11ZM46 0L30-11V-4H9V4H30V11Z"/></g></svg></div>
 <div id="noteEditor" hidden><textarea rows="3" placeholder="Texto da nota (vazio apaga)"></textarea><button id="noteOk">OK</button> <button id="noteCancel">Cancelar</button></div>
 <script type="application/json" id="notes">[]</script>
 <script>// ViewCube no estilo Inventor / Fusion, independente da biblioteca 3D: o visualizador só informa os eixos da câmera.
@@ -356,6 +370,13 @@ vec4 project(vec3 point) {
   return vec4(dot(offset, right) / (halfHeight * aspect), dot(offset, up) / halfHeight, -dot(offset, back) / depth, 1.0);
 }
 `;
+// Section planes: what is beyond any of them is not drawn.
+const CUT = `uniform vec4 cuts[16]; uniform int cutCount;
+bool cut(vec3 point) {
+  for (int index = 0; index < cutCount; index++) if (dot(point, cuts[index].xyz) > cuts[index].w) return true;
+  return false;
+}
+`;
 function program(vertex, fragment) {
   const linked = gl.createProgram();
   for (const [type, source] of [[gl.VERTEX_SHADER, HEAD + CAMERA + vertex], [gl.FRAGMENT_SHADER, HEAD + fragment]]) {
@@ -369,7 +390,7 @@ function program(vertex, fragment) {
   return linked;
 }
 
-const particleVertex = `
+const particleVertex = CUT + `
 layout(location = 0) in vec3 position; layout(location = 1) in vec2 marks; layout(location = 2) in vec3 travel;
 layout(location = 3) in vec3 startLevel; layout(location = 4) in vec3 endLevel;
 uniform float fraction, duration; uniform vec3 boxLow, boxHigh;
@@ -382,13 +403,11 @@ void main() {
   vec3 line = start + move * fraction;
   float rest = 1.0 - fraction;
   vec3 point = start + move * fraction * fraction * (3.0 - 2.0 * fraction) + duration * fraction * rest * (startVelocity * rest - endVelocity * fraction);
-  // a velocity beyond the stored range would bend the curve wrongly: straight line
-  if (any(greaterThanEqual(abs(startLevel - 128.0), vec3(__VELOCITY_LIMIT__.0))) || any(greaterThanEqual(abs(endLevel - 128.0), vec3(__VELOCITY_LIMIT__.0)))) point = line;
   gl_Position = project(point);
   gl_PointSize = max(1.0, grow * marks.y * maxRadius * canvasHeight / halfHeight);
   float level = clamp(mix(length(startVelocity), length(endVelocity), fraction) / speedMax, 0.0, 1.0) * 4.0;
   // not born yet, or gone out of the simulated space (tested on the straight path: the curve can bulge past a wall)
-  if (marks.x > fraction || any(lessThan(line, boxLow)) || any(greaterThan(line, boxHigh))) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  if (marks.x > fraction || any(lessThan(line, boxLow)) || any(greaterThan(line, boxHigh)) || cut(point)) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   color = clamp(vec3(level - 2.0, level < 3.0 ? level : 4.0 - level, 2.0 - level), 0.0, 1.0);
 }`;
 const particleProgram = program(particleVertex, `
@@ -406,9 +425,10 @@ void main() { pixel = vec4(color * 0.9, 1.0); }`);
 
 const meshProgram = program(`
 layout(location = 0) in vec3 position; out vec3 world;
-void main() { world = position; gl_Position = project(position); }`, `
+void main() { world = position; gl_Position = project(position); }`, CUT + `
 in vec3 world; out vec4 pixel; uniform vec3 back, tint; uniform float opacity; uniform bool wire;
 void main() {
+  if (cut(world)) discard;
   float light = wire ? 0.57 : abs(dot(normalize(cross(dFdx(world), dFdy(world))), back));
   pixel = vec4(tint * (0.6 + 0.7 * light), opacity);
 }`);
@@ -503,6 +523,7 @@ async function decode(index) {
 const cache = [];
 const load = index => cache[index] ??= decode(index);
 let current = null, wanted = DATA.frames.length - 1, elapsed = 0;  // elapsed: seconds past the shown frame
+let start = 0;  // frame the playback starts from and loops back to
 let shown = 0, posed = -1;  // index of the shown frame; frame + fraction the equipment is placed at
 const slider = document.getElementById("slider"), playButton = document.getElementById("play");
 slider.max = wanted;
@@ -528,7 +549,7 @@ function play(now) {
   if (current?.time === DATA.frames[wanted].time) {  // hold while the wanted frame is still decoding
     clock += Math.max(0, Math.min(0.25, (now - previous) / 1000)) * document.getElementById("rate").value;
     const last = DATA.frames.length - 1, step = last ? DATA.frames[last].time - DATA.frames[last - 1].time : 1;
-    if (clock >= DATA.frames[last].time + step) clock = DATA.frames[0].time;
+    if (clock >= DATA.frames[last].time + step) clock = DATA.frames[start].time;
     let index = last;
     while (index && DATA.frames[index].time > clock + 1e-6) index--;
     if (now >= due) {  // particle flow capped
@@ -556,7 +577,7 @@ function pause() {
 }
 playButton.addEventListener("click", () => {
   if (playing) return pause();
-  if (wanted === DATA.frames.length - 1) show(0);
+  if (wanted === DATA.frames.length - 1 || wanted < start) show(start);
   clock = DATA.frames[wanted].time + (current?.time === DATA.frames[wanted].time ? elapsed : 0);  // resume where paused
   previous = performance.now();
   playing = requestAnimationFrame(play);
@@ -676,6 +697,8 @@ function render() {
     gl.uniform1f(at("halfHeight"), halfHeight);
     gl.uniform1f(at("aspect"), canvas.width / canvas.height);
     gl.uniform1f(at("depth"), DATA.depth);
+    gl.uniform1i(at("cutCount"), planes.length);
+    if (planes.length) gl.uniform4fv(at("cuts"), planes.flatMap(({normal, offset, side}) => [...normal.map(value => side * value), side * offset]));
     return at;
   };
   gl.disable(gl.BLEND);
@@ -720,6 +743,7 @@ function render() {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
     at = uniforms(meshProgram);
+    gl.uniform1i(at("cutCount"), 0);  // sensors are not cut
     gl.uniform1i(at("wire"), wire);
     gl.uniform1f(at("opacity"), document.getElementById("sensorOpacity").value / 100);
     gl.uniform3f(at("tint"), 0.95, 0.55, 0.05);
@@ -730,8 +754,30 @@ function render() {
     }
     gl.uniform1i(at("wire"), false);
   }
+  if (planes.length) {  // their rectangles, never cut
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    at = uniforms(meshProgram);
+    gl.uniform1i(at("cutCount"), 0);
+    gl.uniform1i(at("wire"), true);  // flat colour
+    gl.uniform3f(at("tint"), 0.11, 0.44, 0.88);
+    gl.bindVertexArray(planeArray);
+    gl.bindBuffer(gl.ARRAY_BUFFER, planeBuffer);
+    for (const plane of planes) {
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(corners(plane).flat()), gl.DYNAMIC_DRAW);
+      for (const [shape, opacity] of [[gl.TRIANGLE_FAN, 0.07], [gl.LINE_LOOP, 0.9]]) {
+        gl.uniform1f(at("opacity"), opacity);
+        gl.drawArrays(shape, 0, 4);
+      }
+      const [x, y] = screenNormal(plane);  // the handle's arrow follows the normal, as dragged
+      plane.handle.firstElementChild.style.transform = `rotate(${Math.hypot(x, y) > 0.2 ? Math.atan2(x, -y) : 0}rad)`;
+    }
+    gl.uniform1i(at("wire"), false);
+  }
   for (const sensor of sensors) sensor.leader.hidden = !sensorView.value;
-  for (const {point, element} of [...notes, ...sensors.map(sensor => ({point: sensor.middle, element: sensor.leader}))]) {
+  for (const {point, element} of [...notes, ...sensors.map(sensor => ({point: sensor.middle, element: sensor.leader})),
+      ...planes.map(plane => ({point: onPlane(plane, plane.anchor), element: plane.handle}))]) {
     const offset = point.map((value, axis) => value - target[axis]);
     element.style.left = (dot(offset, right) / (halfHeight * canvas.width / canvas.height) + 1) / 2 * canvas.clientWidth + "px";
     element.style.top = (1 - dot(offset, up) / halfHeight) / 2 * canvas.clientHeight + "px";
@@ -745,6 +791,80 @@ function redraw() {
   clearTimeout(settle);
   settle = setTimeout(() => { moving = false; requestAnimationFrame(render); }, 200);
   if (!pending) { pending = true; requestAnimationFrame(render); }
+}
+
+// Section planes: {normal, offset along it, side: 1 keeps what is behind the normal, -1 what is ahead, anchor: of the handle}.
+const planes = [];
+let planeNumber = 0;
+const planeArray = gl.createVertexArray(), planeBuffer = gl.createBuffer();
+gl.bindVertexArray(planeArray);
+gl.bindBuffer(gl.ARRAY_BUFFER, planeBuffer);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+const boundsLow = [...low], boundsHigh = low.map((value, axis) => value + span[axis]);  // particles and equipment
+for (let index = 0; index < meshBase.length; index++) {
+  boundsLow[index % 3] = Math.min(boundsLow[index % 3], meshBase[index]);
+  boundsHigh[index % 3] = Math.max(boundsHigh[index % 3], meshBase[index]);
+}
+const onPlane = (plane, point) => point.map((value, axis) => value + plane.normal[axis] * (plane.offset - dot(point, plane.normal)));
+const isCut = point => planes.some(plane => plane.side * (dot(point, plane.normal) - plane.offset) > 0);
+const screenNormal = plane => [dot(plane.normal, right), -dot(plane.normal, up)];
+function toScreen(point) {
+  const offset = point.map((value, axis) => value - target[axis]), scale = canvas.clientHeight / (2 * halfHeight);
+  return [canvas.clientWidth / 2 + dot(offset, right) * scale, canvas.clientHeight / 2 - dot(offset, up) * scale];
+}
+function corners(plane) {  // a rectangle covering the model
+  const [x, y, z] = plane.normal, helper = Math.abs(z) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  let first = [y * helper[2] - z * helper[1], z * helper[0] - x * helper[2], x * helper[1] - y * helper[0]];
+  first = first.map(value => value / Math.hypot(...first));
+  const second = [y * first[2] - z * first[1], z * first[0] - x * first[2], x * first[1] - y * first[0]];
+  const middle = onPlane(plane, boundsLow.map((value, axis) => (value + boundsHigh[axis]) / 2));
+  const [a, b] = [first, second].map(tangent => 0.525 * tangent.reduce((sum, value, axis) => sum + Math.abs(value) * (boundsHigh[axis] - boundsLow[axis]), 0));
+  return [[-a, -b], [a, -b], [a, b], [-a, b]].map(([across, along]) => middle.map((value, axis) => value + first[axis] * across + second[axis] * along));
+}
+function dragPlane(plane, moveX, moveY) {  // pixels moved by the pointer
+  const [x, y] = screenNormal(plane), length = x * x + y * y;
+  // normal (almost) towards the viewer: drag up and down
+  const pixels = length > 0.03 ? (moveX * x + moveY * y) / length : -moveY;
+  plane.offset += pixels * 2 * halfHeight / canvas.clientHeight;
+  redraw();
+}
+function addPlane(normal, point) {
+  const plane = {normal: [...normal], offset: dot(point, normal), side: 1, anchor: point};
+  planes.push(plane);
+  const handle = plane.handle = document.body.appendChild(document.createElement("div")), number = ++planeNumber;
+  handle.className = "planeHandle";
+  handle.title = "Arraste para mover o plano";
+  handle.innerHTML = `<svg width="22" height="22" viewBox="-11 -11 22 22"><path d="M0-9L5-3H1.500V3H5L0 9L-5 3H-1.500V-3H-5Z"/></svg><b>${number}</b>`;
+  let from = null;
+  handle.addEventListener("pointerdown", event => {
+    if (event.button) return;
+    from = [event.clientX, event.clientY];
+    handle.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  });
+  handle.addEventListener("pointermove", event => {
+    if (!from) return;
+    dragPlane(plane, event.clientX - from[0], event.clientY - from[1]);
+    from = [event.clientX, event.clientY];
+  });
+  handle.addEventListener("lostpointercapture", () => from = null);
+  handle.addEventListener("contextmenu", event => event.preventDefault());
+  const row = document.getElementById("planeList").appendChild(document.createElement("div"));
+  row.innerHTML = `<span>Plano ${number}</span><button>Deletar</button> | <button>Inverter</button>`;
+  const [remove, invert] = row.querySelectorAll("button");
+  remove.addEventListener("click", () => {
+    planes.splice(planes.indexOf(plane), 1);
+    handle.remove();
+    row.remove();
+    document.getElementById("planeAdd").disabled = false;
+    document.getElementById("planes").hidden = !planes.length;
+    redraw();
+  });
+  invert.addEventListener("click", () => { plane.side = -plane.side; redraw(); });
+  document.getElementById("planes").hidden = false;
+  document.getElementById("planeAdd").disabled = planes.length >= 16;  // the shaders' limit
+  redraw();
 }
 
 cube = createViewCube({
@@ -824,16 +944,49 @@ function pick(clientX, clientY) {
     if (!total || areas.some(area => area * total < 0)) continue;
     const point = [0, 1, 2].map(axis => areas.reduce((sum, area, corner) => sum + area * corners[corner][axis], 0) / total);
     const depth = dot(point, back);
-    if (depth > bestDepth) { best = point; bestDepth = depth; }
+    if (depth > bestDepth && !isCut(point)) { best = point; bestDepth = depth; }
   }
   return best;
 }
-function openMenu(clientX, clientY) {
-  const point = document.getElementById("mesh").checked && pick(clientX, clientY);
-  if (!point) return;
+function placeMenu(clientX, clientY, ...buttons) {  // shows the menu with only these buttons
+  for (const button of menu.children) button.hidden = !buttons.includes(button.id);
   menu.hidden = false;
   menu.style.left = Math.min(clientX, innerWidth - menu.offsetWidth - 4) + "px";
   menu.style.top = Math.min(clientY, innerHeight - menu.offsetHeight - 4) + "px";
+}
+function setStart(index) {
+  menu.hidden = true;
+  start = index;
+  const mark = document.getElementById("startMark");
+  mark.hidden = !index;
+  // 8px: half the thumb, whose centre travels that far inside the bar's ends
+  mark.style.left = `calc(8px + (100% - 16px) * ${index / slider.max || 0})`;
+}
+slider.addEventListener("contextmenu", event => {
+  event.preventDefault();
+  const box = slider.getBoundingClientRect();
+  const index = Math.round(Math.max(0, Math.min(1, (event.clientX - box.left - 8) / (box.width - 16))) * slider.max);
+  const set = document.getElementById("startSet");
+  set.textContent = "Iniciar reprodução em " + DATA.frames[index].time.toFixed(2).replace(".", ",") + " s";
+  set.onclick = () => setStart(index);
+  document.getElementById("startReset").onclick = () => setStart(0);
+  placeMenu(event.clientX, event.clientY, "startSet", ...(start ? ["startReset"] : []));
+});
+function openMenu(clientX, clientY) {
+  const point = document.getElementById("mesh").checked && pick(clientX, clientY);
+  placeMenu(clientX, clientY, "planeAdd", ...(point ? ["noteAdd"] : []));
+  document.getElementById("planeAdd").onclick = () => {
+    menu.hidden = true;
+    const perPixel = 2 * halfHeight / canvas.clientHeight;
+    const across = (clientX - canvas.clientWidth / 2) * perPixel, above = (canvas.clientHeight / 2 - clientY) * perPixel;
+    // through the equipment clicked, or else through the clicked spot at the depth of the view's centre
+    const through = point || target.map((value, axis) => value + right[axis] * across + up[axis] * above);
+    arrows.hidden = false;
+    arrows.style.left = clientX + "px";
+    arrows.style.top = clientY + "px";
+    for (const [id, normal] of [["vertical", [...up]], ["horizontal", [...right]]])
+      document.getElementById(id).onclick = () => { arrows.hidden = true; addPlane(normal, through); };
+  };
   document.getElementById("noteAdd").onclick = () => {
     menu.hidden = true;
     editNote("", text => {
@@ -845,7 +998,11 @@ function openMenu(clientX, clientY) {
     });
   };
 }
-addEventListener("pointerdown", event => { if (!menu.contains(event.target)) menu.hidden = true; }, true);
+const arrows = document.getElementById("arrows");
+addEventListener("pointerdown", event => {
+  if (!menu.contains(event.target)) menu.hidden = true;
+  if (!arrows.contains(event.target)) arrows.hidden = true;
+}, true);
 
 // 3Dconnexion SpaceMouse through the Gamepad API, no permission needed. Device axes: x right, y towards the user,
 // z down, 3 to 5 the rotations; the model follows the cap.
@@ -917,18 +1074,33 @@ saveButton.addEventListener("click", async () => {
 });
 addEventListener("beforeunload", event => { if (unsaved) event.preventDefault(); });
 
-let last = null, pressed = null;
+let last = null, pressed = null, dragged = null;  // dragged: the plane under the pointer when pressed
+function planeAt(x, y) {  // by the edges: inside them the drag still turns the view
+  return planes.find(plane => {
+    const points = corners(plane).map(toScreen);
+    return points.some(([fromX, fromY], index) => {
+      const [toX, toY] = points[(index + 1) % 4], alongX = toX - fromX, alongY = toY - fromY;
+      const amount = Math.max(0, Math.min(1, ((x - fromX) * alongX + (y - fromY) * alongY) / (alongX * alongX + alongY * alongY || 1)));
+      return Math.hypot(x - fromX - amount * alongX, y - fromY - amount * alongY) < 7;
+    });
+  });
+}
 canvas.addEventListener("contextmenu", event => event.preventDefault());
-canvas.addEventListener("pointerdown", event => { last = pressed = [event.clientX, event.clientY]; canvas.setPointerCapture(event.pointerId); });
+canvas.addEventListener("pointerdown", event => {
+  last = pressed = [event.clientX, event.clientY];
+  dragged = event.button === 0 && !event.shiftKey ? planeAt(...pressed) : null;
+  canvas.setPointerCapture(event.pointerId);
+});
 canvas.addEventListener("pointerup", event => {
   last = null;
   if (event.button === 2 && Math.hypot(event.clientX - pressed[0], event.clientY - pressed[1]) < 5) openMenu(event.clientX, event.clientY);
 });
 canvas.addEventListener("pointermove", event => {
-  if (!last) return;
+  if (!last) { canvas.style.cursor = planeAt(event.clientX, event.clientY) ? "grab" : ""; return; }
   const moveX = event.clientX - last[0], moveY = event.clientY - last[1];
   last = [event.clientX, event.clientY];
-  if (event.buttons & 1 && !event.shiftKey) orbit(-moveX * 0.008, -moveY * 0.008);
+  if (dragged) dragPlane(dragged, moveX, moveY);
+  else if (event.buttons & 1 && !event.shiftKey) orbit(-moveX * 0.008, -moveY * 0.008);
   else {
     const perPixel = 2 * halfHeight / canvas.clientHeight;
     target = target.map((value, axis) => value - (right[axis] * moveX - up[axis] * moveY) * perPixel);
@@ -948,7 +1120,7 @@ sensorView.addEventListener("input", () => {  // the mesh lines need more opacit
   document.getElementById("sensorOpacity").value = sensorView.value === "mesh" ? 80 : 30;
   redraw();
 });
-document.getElementById("sensorOpacity").addEventListener("input", redraw);
+document.getElementById("sensorOpacity")?.addEventListener("input", redraw);  // gone without sensors
 // Legend: the speed painted red, DATA.top until edited.
 const speedInput = document.getElementById("speedMax");
 let speedMax = DATA.top;
@@ -1118,7 +1290,9 @@ def pack_frame(current: dict, following: dict | None, previous: dict | None) -> 
         born = following["birth"][new] - current["time"]
         # never 0: a new particle stays hidden on the paused frame, where its position is only an estimate
         moment = np.clip(np.rint(born / (following["time"] - current["time"]) * 255), 1, 255)
-        block.append(np.where(np.isin(new, following["visible"]), moment, 255).astype("u1"))  # 255: buried, not drawn
+        # 255: not drawn in the gap, as buried or already there but too fast to be recorded
+        shows = np.isin(new, following["visible"]) & ~np.isin(following["identifier"][new], current["identifier"])
+        block.append(np.where(shows, moment, 255).astype("u1"))
     return {"time": current["time"], "total": len(current["position"]), "count": len(order), "origin": origin.tolist(),
             "span": span.tolist(), "maxRadius": float(radius.max()),
             "maxSpeed": min(float(np.linalg.norm(velocity, axis=1).max()) or 1.0, MAX_SPEED), "delta": previous is not None, **images,
@@ -1129,6 +1303,8 @@ def order_frame(current: dict | None, following: dict, upcoming: dict | None) ->
     # A particle keeps its place in the order from frame to frame; new ones go to the end, neighbours together
     # (Morton order). Stored: visible now, in the previous frame or in the next one (the page needs where those went
     # and where these come from).
+    if KEEP_BURIED:
+        following["visible"] = np.arange(len(following["position"]))
     identifier, position, sorter, ids = (following[name] for name in ("identifier", "position", "sorter", "sorted"))
     wanted, kept = np.zeros(len(ids), bool), np.zeros(0, np.int64)
     wanted[following["visible"]] = True
@@ -1141,6 +1317,8 @@ def order_frame(current: dict | None, following: dict, upcoming: dict | None) ->
             wanted[seen[seen >= 0]] = True
             if other is current:
                 kept = row[other["order"]]
+    speed = np.linalg.norm(following["velocity"], axis=1)
+    wanted[speed > max(MAX_SPEED, speed[wanted].min())] = False  # too fast: not recorded (at least one stays)
     kept = kept[kept >= 0]
     kept = kept[wanted[kept]]
     wanted[kept] = False
@@ -1180,12 +1358,12 @@ def set_velocity_scale(chosen: list, bits: int, ceiling: float) -> None:
         fastest = usual + 0.5
     MAX_SPEED = min(ceiling, math.ceil(10 * fastest) / 10) if fastest else ceiling
     velocity_limit = min(2 ** (bits - 1) - 1, 32639)  # stored + 128 in an int16
-    VELOCITY_STEP = MAX_SPEED / (velocity_limit - 1)  # the last level only for speeds beyond the top
+    VELOCITY_STEP = MAX_SPEED / (velocity_limit - 1)  # one level of slack for the rounding
 
 def estimate(settings: tuple) -> str:
     """Packs a few frames as the export will and scales their size to the whole selection."""
-    global POSITION_STEP, KEYFRAME_INTERVAL
-    POSITION_STEP, bits, ceiling, KEYFRAME_INTERVAL, first, last, every = settings
+    global POSITION_STEP, KEYFRAME_INTERVAL, KEEP_BURIED
+    POSITION_STEP, bits, ceiling, KEYFRAME_INTERVAL, first, last, every, KEEP_BURIED = settings
     chosen = [number for number in frames if first <= number <= last][::every]
     if not chosen:
         return "Nenhum frame no intervalo."
@@ -1251,11 +1429,14 @@ for row, (label, value, choices) in enumerate((
     field.set(value) if choices else field.insert(0, str(value))
     field.grid(row=row, column=1, pady=2)
     fields.append(field)
+keep_buried = BooleanVar(value=KEEP_BURIED)
+ttk.Checkbutton(form, text="Gravar partículas enterradas, para cortes (arquivo maior)", variable=keep_buried).grid(
+    row=len(fields), column=0, columnspan=2, sticky="w", pady=2)
 summary = ttk.Label(form, text="Coletando estimativa...", justify="left", width=52)
-summary.grid(row=len(fields), column=0, columnspan=2, sticky="w", pady=8)
+summary.grid(row=len(fields) + 1, column=0, columnspan=2, sticky="w", pady=8)
 summary.bind("<Configure>", lambda event: summary.configure(wraplength=event.width))  # in real pixels, whatever the DPI
 export = ttk.Button(form, text="Exportar", state="disabled")
-export.grid(row=len(fields) + 1, column=1, sticky="e")
+export.grid(row=len(fields) + 2, column=1, sticky="e")
 
 estimator, sampled, job, submitted, chosen_settings, ticks = ThreadPoolExecutor(1), {}, None, None, None, 0
 
@@ -1266,7 +1447,7 @@ def watch() -> None:
     try:
         position, velocity, speed, interval, first, last, every = (field.get().strip() for field in fields)
         settings = (position_choices[position], velocity_choices[velocity], float(speed.replace(",", ".")),
-                    int(interval), int(first), int(last), int(every))
+                    int(interval), int(first), int(last), int(every), keep_buried.get())
         if not (0 < settings[2] <= 500 and settings[3] > 0 and settings[6] > 0 and any(settings[4] <= n <= settings[5] for n in frames)):
             settings = None
     except ValueError:
@@ -1298,7 +1479,7 @@ output = filedialog.asksaveasfilename(title="Salvar prévia como", initialdir=de
 if not output:
     os._exit(0)  # without waiting for the estimate
 estimator.shutdown(cancel_futures=True)  # it writes the same settings: wait before setting them
-POSITION_STEP, bits, ceiling, KEYFRAME_INTERVAL, first, last, every = confirmed
+POSITION_STEP, bits, ceiling, KEYFRAME_INTERVAL, first, last, every, KEEP_BURIED = confirmed
 frames = [number for number in frames if first <= number <= last][::every]
 set_velocity_scale(frames, bits, ceiling)
 
@@ -1331,8 +1512,8 @@ try:
             previous, current = current, following
             motions.append(current["transforms"])
             passings.append(current["passing"])
-            low = np.minimum(low, current["position"].min(0))
-            high = np.maximum(high, current["position"].max(0))
+            low = np.minimum(low, current["position"][current["order"]].min(0))  # recorded ones: strays don't stretch the box
+            high = np.maximum(high, current["position"][current["order"]].max(0))
         progress["value"] = len(frames) - len(waiting) - len(reads)
         window.update()
     if current:
@@ -1418,7 +1599,6 @@ try:
     page = (PAGE.replace("__TITLE__", html.escape(dem.stem))
             .replace("__ALPHABET__", ALPHABET).replace("__MATERIAL__", particle_info)
             .replace("__VELOCITY_STEP__", str(VELOCITY_STEP)).replace("__MAX_COLOR_SPEED__", str(MAX_SPEED))
-            .replace("__VELOCITY_LIMIT__", str(velocity_limit))
             .replace("__PLAYBACK_FPS__", str(PLAYBACK_FPS)).replace("__EQUIPMENT_COLOR__", EQUIPMENT_COLOR)
             .replace("__EQUIPMENT_OPACITY__", str(EQUIPMENT_OPACITY)).replace("__DATA__", json.dumps(payload).replace("<", "\\u003c")))
     Path(output).write_text(page, encoding="utf-8")
