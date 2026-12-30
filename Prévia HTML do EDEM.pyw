@@ -13,7 +13,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 from pathlib import Path
-from tkinter import BooleanVar, PhotoImage, Tk, Toplevel, filedialog, messagebox, ttk
+from tkinter import BooleanVar, Canvas, PhotoImage, Tk, Toplevel, filedialog, messagebox, ttk
 
 TITLE = "Prévia HTML do EDEM"
 
@@ -23,6 +23,7 @@ VELOCITY_BITS = 8  # per velocity component, the step being the top speed over t
 KEEP_BURIED = False  # also record buried particles, so that section cuts are not hollow; much bigger file
 KEYFRAME_INTERVAL = 10  # frames between full position images; larger: smaller file, slower jumps in the timeline
 MAX_SPEED = 15  # m/s; highest recorded (faster particles are left out) and top of the colour legend
+LINEAR_DIAMETERS = 3  # initial, in the page: a particle that moves up to this many diameters between saved frames goes straight
 PLAYBACK_FPS = 60  # initial, in the page: most particle updates per second while playing
 EQUIPMENT_COLOR = "#999999"  # initial, per material, in the page
 EQUIPMENT_OPACITY = 22  # initial, in %
@@ -90,6 +91,7 @@ details{margin-top:.7em}
 <details><summary>Material das partículas</summary>__MATERIAL__</details>
 <button id="save" title="Na primeira vez, selecione este mesmo arquivo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM7 3v6h8V3M7 21v-7h10v7"/></svg>Salvar notas</button>
 <label style="display:block">Atualizações por segundo <input id="fps" type="number" min="1" max="240" value="__PLAYBACK_FPS__" style="width:4em" title="Máximo de atualizações das partículas por segundo na reprodução"></label>
+<label style="display:block">Movimento reto até <input id="straight" type="number" min="0" step="0.5" value="__LINEAR_DIAMETERS__" style="width:4em" title="A partícula que se move até este número de diâmetros entre dois frames salvos segue em linha reta; acima disso, em curva"> diâmetros</label>
 </div>
 <div id="legend"><div>Velocidade (m/s)<br><label>Máx. <input id="speedMax" inputmode="decimal" size="4" title="Velocidade da cor vermelha"></label><div style="display:flex;gap:8px;margin-top:6px"><div id="bar"></div><div id="ticks"></div></div></div></div>
 <div id="player"><button id="play">▶ Reproduzir</button><span id="track"><input type="range" id="slider" min="0" step="1" title="Botão direito: definir o início da reprodução"><span id="startMark" hidden></span></span><span id="clock"></span>
@@ -393,7 +395,7 @@ function program(vertex, fragment) {
 const particleVertex = CUT + `
 layout(location = 0) in vec3 position; layout(location = 1) in vec2 marks; layout(location = 2) in vec3 travel;
 layout(location = 3) in vec3 startLevel; layout(location = 4) in vec3 endLevel;
-uniform float fraction, duration; uniform vec3 boxLow, boxHigh;
+uniform float fraction, duration, straight; uniform vec3 boxLow, boxHigh;
 uniform vec3 origin, span; uniform float maxRadius, speedMax, canvasHeight, grow;
 out vec3 color;
 void main() {
@@ -403,6 +405,7 @@ void main() {
   vec3 line = start + move * fraction;
   float rest = 1.0 - fraction;
   vec3 point = start + move * fraction * fraction * (3.0 - 2.0 * fraction) + duration * fraction * rest * (startVelocity * rest - endVelocity * fraction);
+  if (length(move) <= straight * 2.0 * marks.y * maxRadius) point = line;  // short moves: the curve only adds wobble
   gl_Position = project(point);
   gl_PointSize = max(1.0, grow * marks.y * maxRadius * canvasHeight / halfHeight);
   float level = clamp(mix(length(startVelocity), length(endVelocity), fraction) / speedMax, 0.0, 1.0) * 4.0;
@@ -721,6 +724,7 @@ function render() {
   gl.uniform3fv(at("boxLow"), DATA.origin.map(value => value - 0.01));  // 1 cm: the position rounding
   gl.uniform3fv(at("boxHigh"), DATA.origin.map((value, axis) => value + DATA.span[axis] + 0.01));
   gl.uniform1f(at("fraction"), fraction);
+  gl.uniform1f(at("straight"), document.getElementById("straight").value);
   gl.uniform1f(at("grow"), moving ? 1.3 : 1);
   gl.drawArrays(gl.POINTS, 0, Math.floor(current.count / every));
   if (document.getElementById("mesh").checked) {
@@ -1116,6 +1120,7 @@ canvas.addEventListener("wheel", event => {  // zoom keeping the point under the
   redraw();
 }, {passive: false});
 document.getElementById("mesh").addEventListener("input", redraw);
+document.getElementById("straight").addEventListener("input", redraw);
 sensorView.addEventListener("input", () => {  // the mesh lines need more opacity than the volume
   document.getElementById("sensorOpacity").value = sensorView.value === "mesh" ? 80 : 30;
   redraw();
@@ -1338,25 +1343,32 @@ def order_frame(current: dict | None, following: dict, upcoming: dict | None) ->
     following["cells"] = np.rint((position[order] - following["origin"]) / following["span"] * 65535).astype("<u2")
     following["levels"] = (np.clip(np.rint(following["velocity"][order] / VELOCITY_STEP), -velocity_limit, velocity_limit) + 128).astype("<i2")
 
+SPEED_BIN, SPEED_BINS = 0.1, 2001  # m/s; up to 200 m/s
+
 @cache
-def peak_speed(number: int) -> tuple[float, float]:
-    """99.5th percentile and maximum of a frame's particle speeds, reading only the velocities."""
+def peak_speed(number: int) -> tuple[float, float, np.ndarray]:
+    """99.5th percentile, maximum and histogram (SPEED_BIN wide, the last one open) of a frame's particle speeds."""
     with h5py.File(data / f"{number}.h5", "r") as frame:
         types = next(iter(frame["TimestepData"].values()))["ParticleTypes"].values()
         speeds = [np.linalg.norm(t["velocity"][()], axis=1) for t in types if "velocity" in t and len(t["velocity"])]
     if not speeds:
-        return 0.0, 0.0
+        return 0.0, 0.0, np.zeros(SPEED_BINS, np.int64)
     speeds = np.concatenate(speeds)
-    return float(np.percentile(speeds, 99.5)), float(speeds.max())
+    counts = np.bincount(np.minimum(speeds / SPEED_BIN, SPEED_BINS - 1).astype(np.int64), minlength=SPEED_BINS)
+    return float(np.percentile(speeds, 99.5)), float(speeds.max()), counts
 
-def set_velocity_scale(chosen: list, bits: int, ceiling: float) -> None:
-    """Lowers the top speed to the chosen frames' fastest particle, so that the same bits give a finer step. If that is
-    2 m/s or more above their 99.5th percentile (strays falling through gaps), to the percentile plus 0.5 m/s."""
-    global MAX_SPEED, VELOCITY_STEP, velocity_limit
-    usual, fastest = map(max, zip(*map(peak_speed, chosen)))
+def recorded_top(peaks: list, ceiling: float) -> float:
+    """The fastest particle of these peak_speed results; if that is 2 m/s or more above their 99.5th percentile (strays
+    falling through gaps), the percentile plus 0.5 m/s. At most the ceiling."""
+    usual, fastest = (max(peak[part] for peak in peaks) for part in (0, 1))
     if fastest - usual >= 2:
         fastest = usual + 0.5
-    MAX_SPEED = min(ceiling, math.ceil(10 * fastest) / 10) if fastest else ceiling
+    return min(ceiling, math.ceil(10 * fastest) / 10) if fastest else ceiling
+
+def set_velocity_scale(chosen: list, bits: int, ceiling: float) -> None:
+    """Lowers the top speed to the chosen frames' (see recorded_top), so that the same bits give a finer step."""
+    global MAX_SPEED, VELOCITY_STEP, velocity_limit
+    MAX_SPEED = recorded_top([peak_speed(number) for number in chosen], ceiling)
     velocity_limit = min(2 ** (bits - 1) - 1, 32639)  # stored + 128 in an int16
     VELOCITY_STEP = MAX_SPEED / (velocity_limit - 1)  # one level of slack for the rounding
 
@@ -1440,6 +1452,93 @@ export.grid(row=len(fields) + 2, column=1, sticky="e")
 
 estimator, sampled, job, submitted, chosen_settings, ticks = ThreadPoolExecutor(1), {}, None, None, None, 0
 
+# Speed distribution of every chosen frame, beside the form: bars per speed range and the cumulative line (Pareto).
+scale = window.winfo_fpixels("1i") / 96
+plot = Canvas(form, width=round(460 * scale), height=round(300 * scale), background="white", highlightthickness=0)
+plot.grid(row=0, column=2, rowspan=len(fields) + 3, padx=(16, 0), sticky="n")
+reader, reading, drawn, shown_speeds = ThreadPoolExecutor(1), {}, None, None  # shown_speeds: for the mouse readout
+percent = lambda share: np.format_float_positional(100 * share, 3, fractional=False, trim="-").replace(".", ",") + "%"  # never 1e-05
+metres = lambda speed: f"{speed:.1f}".replace(".", ",")
+
+def draw_speeds(peaks: list, ceiling: float, total: int) -> None:
+    global shown_speeds
+    plot.delete("all")
+    shown_speeds = None
+    width, height = int(plot["width"]), int(plot["height"])
+    left, right, top, bottom = 52 * scale, width - 40 * scale, 46 * scale, height - 36 * scale
+    status = "" if len(peaks) == total else f" (lendo {len(peaks)} de {total} frames...)"
+    plot.create_text(width / 2, 10 * scale, text="Velocidades das partículas" + status)
+    counts = sum((peak[2] for peak in peaks), np.zeros(SPEED_BINS, np.int64))
+    particles = int(counts.sum())
+    if not particles:
+        return
+    used = int(np.flatnonzero(counts)[-1]) + 1
+    per_bar = math.ceil(used / 60)  # bins in each bar
+    bars = np.add.reduceat(counts[:used], np.arange(0, used, per_bar)) / particles
+    across = lambda speed: left + (right - left) * speed / (len(bars) * per_bar * SPEED_BIN)
+    lowest = math.floor(math.log10(bars[bars > 0].min()))  # bars on a log scale: the strays are a tiny share
+    for power in range(lowest, 1):
+        y = bottom - (bottom - top) * (power - lowest) / -lowest if lowest else bottom
+        plot.create_line(left, y, right, y, fill="#e4e4e4")
+        plot.create_text(left - 4 * scale, y, text=percent(10.0 ** power), anchor="e", font=("Segoe UI", 8))
+    for index, share in enumerate(bars):
+        if share:
+            tall = (bottom - top) * (math.log10(share) - lowest) / -lowest if lowest else bottom - top
+            plot.create_rectangle(across(index * per_bar * SPEED_BIN), bottom - max(tall, 2), across((index + 1) * per_bar * SPEED_BIN),
+                                  bottom, fill="#7aa7e0", outline="")
+    total_line = [point for index, share in enumerate(np.cumsum(bars))
+                  for point in (across((index + 1) * per_bar * SPEED_BIN), bottom - (bottom - top) * share)]
+    plot.create_line(left, bottom, *total_line, fill="#d9730d", width=2)
+    for share in (0, 0.5, 1):
+        plot.create_text(right + 4 * scale, bottom - (bottom - top) * share, text=percent(share), anchor="w", fill="#d9730d", font=("Segoe UI", 8))
+    for part in range(6):
+        speed = len(bars) * per_bar * SPEED_BIN * part / 5
+        plot.create_text(across(speed), bottom + 10 * scale, text=metres(speed), font=("Segoe UI", 8))
+    plot.create_text((left + right) / 2, height - 10 * scale, text="m/s   (barras: % por faixa, escala log; linha: % acumulada)", font=("Segoe UI", 8))
+    limit = recorded_top(peaks, ceiling)
+    above = counts[math.ceil(limit / SPEED_BIN - 1e-6):].sum() / particles
+    fastest = max(peak[1] for peak in peaks)
+    plot.create_text(width / 2, 27 * scale, fill="#c00", font=("Segoe UI", 8),
+                     text=f"Limite {metres(limit)} m/s: {percent(above)} acima, não gravadas (máxima {metres(fastest)} m/s)")
+    if across(limit) <= right:
+        plot.create_line(across(limit), top, across(limit), bottom, fill="#c00", dash=(4, 3))
+    shown_speeds = counts, particles, left, right, top, bottom, len(bars) * per_bar * SPEED_BIN
+
+def read_out(event) -> None:
+    """Under the mouse: the speed and how many particles are faster than it."""
+    plot.delete("cursor")
+    if not shown_speeds:
+        return
+    counts, particles, left, right, top, bottom, end = shown_speeds
+    if not left <= event.x <= right:
+        return
+    speed = round((event.x - left) / (right - left) * end / SPEED_BIN) * SPEED_BIN
+    above = counts[round(speed / SPEED_BIN):].sum() / particles
+    plot.create_line(event.x, top, event.x, bottom, fill="#333", tags="cursor")
+    label = plot.create_text(event.x + (-6 if event.x > (left + right) / 2 else 6), top + 8 * scale, tags="cursor", font=("Segoe UI", 9, "bold"),
+                             anchor="e" if event.x > (left + right) / 2 else "w", text=f"acima de {metres(speed)} m/s: {percent(above)}")
+    plot.tag_lower(plot.create_rectangle(plot.bbox(label), fill="white", outline="", tags="cursor"), label)
+
+plot.bind("<Motion>", read_out)
+plot.bind("<Leave>", lambda event: plot.delete("cursor"))
+
+def watch_speeds(settings: tuple) -> None:
+    """Reads the chosen frames in the background, one at a time, and redraws as they arrive."""
+    global drawn
+    ceiling, first, last, every = settings[2], *settings[4:7]
+    chosen = [number for number in frames if first <= number <= last][::every]
+    for number in list(reading):
+        if number not in chosen and reading[number].cancel():
+            del reading[number]
+    for number in chosen:
+        if number not in reading:
+            reading[number] = reader.submit(peak_speed, number)
+    ready = [number for number in chosen if reading[number].done() and not reading[number].exception()]
+    state = ready, ceiling, len(chosen)
+    if state != drawn:
+        drawn = state
+        draw_speeds([reading[number].result() for number in ready], ceiling, len(chosen))
+
 def watch() -> None:
     """Every 300 ms: shows the finished estimate and starts another if the fields changed."""
     global job, submitted, chosen_settings, ticks
@@ -1457,6 +1556,7 @@ def watch() -> None:
     if not settings:
         summary["text"], submitted = "Valores inválidos.", None
     else:
+        watch_speeds(settings)
         if settings != submitted and (job is None or job.done()):
             job, submitted = estimator.submit(estimate, settings), settings
         if settings != submitted or not job.done():
@@ -1478,6 +1578,7 @@ output = filedialog.asksaveasfilename(title="Salvar prévia como", initialdir=de
                                       defaultextension=".html", filetypes=[("Página HTML", "*.html")])
 if not output:
     os._exit(0)  # without waiting for the estimate
+reader.shutdown(cancel_futures=True)
 estimator.shutdown(cancel_futures=True)  # it writes the same settings: wait before setting them
 POSITION_STEP, bits, ceiling, KEYFRAME_INTERVAL, first, last, every, KEEP_BURIED = confirmed
 frames = [number for number in frames if first <= number <= last][::every]
@@ -1599,7 +1700,7 @@ try:
     page = (PAGE.replace("__TITLE__", html.escape(dem.stem))
             .replace("__ALPHABET__", ALPHABET).replace("__MATERIAL__", particle_info)
             .replace("__VELOCITY_STEP__", str(VELOCITY_STEP)).replace("__MAX_COLOR_SPEED__", str(MAX_SPEED))
-            .replace("__PLAYBACK_FPS__", str(PLAYBACK_FPS)).replace("__EQUIPMENT_COLOR__", EQUIPMENT_COLOR)
+            .replace("__PLAYBACK_FPS__", str(PLAYBACK_FPS)).replace("__LINEAR_DIAMETERS__", str(LINEAR_DIAMETERS)).replace("__EQUIPMENT_COLOR__", EQUIPMENT_COLOR)
             .replace("__EQUIPMENT_OPACITY__", str(EQUIPMENT_OPACITY)).replace("__DATA__", json.dumps(payload).replace("<", "\\u003c")))
     Path(output).write_text(page, encoding="utf-8")
 except Exception as error:
