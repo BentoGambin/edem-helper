@@ -48,23 +48,28 @@ details{margin-top:.7em}
 #sensorOpacity{width:90px;vertical-align:middle}
 #legend{top:12px;left:12px;display:flex;gap:8px;align-items:stretch}
 #bar{width:16px;height:220px;background:linear-gradient(to top,#00f,#0ff,#0f0,#ff0,#f00)}
-#ticks{display:flex;flex-direction:column;justify-content:space-between}
+#ticks{display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start}
+#speedMax{width:4em;margin:0;padding:0;border:0;border-bottom:1px dashed #667;border-radius:0;background:none;color:inherit;font:inherit;cursor:pointer}
+#speedMax:focus{background:#fff;cursor:text}
+body.nonotes .note{display:none}
 .viewcube{right:0;bottom:0}
 .leader{position:absolute;pointer-events:none}
 .leader svg{position:absolute;left:0;top:-22px;overflow:visible;stroke:#333;fill:#333}
 .leader b{position:absolute;left:18px;top:-34px;min-width:16px;border:1px solid #333;border-radius:9px;background:#fff;text-align:center;font-size:11px;line-height:16px}
 #sensorReadings svg{display:block;width:220px;height:40px;border-bottom:1px solid #ccd}
-#save,#play,#noteOk,#noteCancel,#rate,#sensorView{display:inline-flex;align-items:center;justify-content:center;gap:6px;margin:4px 0;padding:6px 14px;border:0;border-radius:999px;cursor:pointer;color:#fff;font:600 13px "Segoe UI",sans-serif;background:linear-gradient(135deg,#8b929e,#525a66);box-shadow:0 2px 6px #4b556355;transition:transform .15s,box-shadow .15s,filter .15s}
-#save[hidden]{display:none}
-#save:hover,#play:hover,#noteOk:hover,#noteCancel:hover,#rate:hover,#sensorView:hover{filter:brightness(1.1);transform:translateY(-1px);box-shadow:0 4px 12px #4b556366}
-#save:active,#play:active,#noteOk:active,#noteCancel:active,#rate:active,#sensorView:active{transform:translateY(1px);box-shadow:0 1px 3px #4b556355}
+#save,#notesToggle,#play,#noteOk,#noteCancel,#rate,#sensorView{display:inline-flex;align-items:center;justify-content:center;gap:6px;margin:4px 0;padding:6px 14px;border:0;border-radius:999px;cursor:pointer;color:#fff;font:600 13px "Segoe UI",sans-serif;background:linear-gradient(135deg,#8b929e,#525a66);box-shadow:0 2px 6px #4b556355;transition:transform .15s,box-shadow .15s,filter .15s}
+#save,#notesToggle{vertical-align:middle}
+#save[hidden],#notesToggle[hidden]{display:none}
+#save:hover,#notesToggle:hover,#play:hover,#noteOk:hover,#noteCancel:hover,#rate:hover,#sensorView:hover{filter:brightness(1.1);transform:translateY(-1px);box-shadow:0 4px 12px #4b556366}
+#save:active,#notesToggle:active,#play:active,#noteOk:active,#noteCancel:active,#rate:active,#sensorView:active{transform:translateY(1px);box-shadow:0 1px 3px #4b556355}
 #play{min-width:10em}
 #rate option,#sensorView option{color:#222;background:#fff;font-weight:400}
-.note{position:absolute;transform:translate(10px,-50%);background:#fff8c4;border:1px solid #333;border-radius:3px;padding:2px 6px;color:#000;font:12px monospace;white-space:pre;cursor:pointer}
+.note{position:absolute;transform:translate(10px,-50%);background:#fff8c480;border:1px solid #333;border-radius:3px;padding:2px 6px;color:#000;font:12px monospace;white-space:pre;cursor:pointer}
 .note::before{content:'';position:absolute;left:-13px;top:50%;width:6px;height:6px;margin-top:-3px;border-radius:50%;background:#333}
 #menu,#noteEditor{position:absolute;z-index:6;background:#fff;border:1px solid #d9dde5;border-radius:6px;box-shadow:0 4px 14px #0006}
-#menu{padding:4px}
-#menu button{border:0;background:none;padding:4px 8px;font:12px "Segoe UI",sans-serif;cursor:pointer}
+#menu{padding:4px;display:flex;flex-direction:column}
+#menu[hidden]{display:none}
+#menu button{border:0;background:none;padding:4px 8px;text-align:left;font:12px "Segoe UI",sans-serif;cursor:pointer}
 #menu button:hover{background:#e1e6ef}
 #arrows{position:absolute;z-index:6;transform:translate(-50%,-50%)}
 #arrows g{cursor:pointer;fill:#222;stroke:#fff;stroke-width:2;paint-order:stroke}
@@ -90,10 +95,11 @@ details{margin-top:.7em}
 <details><summary>Materiais dos equipamentos (cor e opacidade)</summary><div id="groups"></div></details>
 <details><summary>Material das partículas</summary>__MATERIAL__</details>
 <button id="save" title="Na primeira vez, selecione este mesmo arquivo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM7 3v6h8V3M7 21v-7h10v7"/></svg>Salvar notas</button>
+<button id="notesToggle" hidden>Esconder notas</button>
 <label style="display:block">Atualizações por segundo <input id="fps" type="number" min="1" max="240" value="__PLAYBACK_FPS__" style="width:4em" title="Máximo de atualizações das partículas por segundo na reprodução"></label>
 <label style="display:block">Movimento reto até <input id="straight" type="number" min="0" step="0.5" value="__LINEAR_DIAMETERS__" style="width:4em" title="A partícula que se move até este número de diâmetros entre dois frames salvos segue em linha reta; acima disso, em curva"> diâmetros</label>
 </div>
-<div id="legend"><div>Velocidade (m/s)<br><label>Máx. <input id="speedMax" inputmode="decimal" size="4" title="Velocidade da cor vermelha"></label><div style="display:flex;gap:8px;margin-top:6px"><div id="bar"></div><div id="ticks"></div></div></div></div>
+<div id="legend"><div>Velocidade (m/s)<div style="display:flex;gap:8px;margin-top:6px"><div id="bar"></div><div id="ticks"><input id="speedMax" inputmode="decimal" title="Velocidade da cor vermelha: clique para mudar"></div></div></div></div>
 <div id="player"><button id="play">▶ Reproduzir</button><span id="track"><input type="range" id="slider" min="0" step="1" title="Botão direito: definir o início da reprodução"><span id="startMark" hidden></span></span><span id="clock"></span>
 <select id="rate" title="Velocidade da reprodução"><option value="0.1">0,1×</option><option value="0.25">0,25×</option><option value="0.5">0,5×</option><option value="1" selected>1×</option></select></div>
 <div id="menu" hidden><button id="noteAdd">Adicionar nota</button><button id="planeAdd">Criar Plano de Seção</button><button id="startSet"></button><button id="startReset">Redefinir início</button></div>
@@ -787,6 +793,7 @@ function render() {
     element.style.top = (1 - dot(offset, up) / halfHeight) / 2 * canvas.clientHeight + "px";
   }
   saveButton.hidden = !notes.length && !unsaved;
+  document.getElementById("notesToggle").hidden = !notes.length;
   cube.update();
 }
 let moving = false, settle;  // "moving" lasts until 200 ms without a redraw
@@ -996,6 +1003,7 @@ function openMenu(clientX, clientY) {
     editNote("", text => {
       if (!text) return;
       notes.push({point, text});
+      showNotes(true);
       showNote(notes.at(-1));
       unsaved = true;
       redraw();
@@ -1132,12 +1140,20 @@ let speedMax = DATA.top;
 speedInput.addEventListener("change", () => {
   const value = Number(speedInput.value.replace(",", "."));
   if (value > 0) speedMax = Math.min(value, __MAX_COLOR_SPEED__);
-  speedInput.value = String(speedMax).replace(".", ",");
-  document.getElementById("ticks").innerHTML = [5, 4, 3, 2, 1, 0].map(step =>
-    "<span>" + (step / 5 * speedMax).toLocaleString("pt-BR", {minimumFractionDigits: 1, maximumFractionDigits: 2}) + "</span>").join("");
+  const text = step => (step / 5 * speedMax).toLocaleString("pt-BR", {minimumFractionDigits: 1, maximumFractionDigits: 2});
+  speedInput.value = text(5);  // the top number is the field
+  for (const tick of speedInput.parentNode.querySelectorAll("span")) tick.remove();
+  speedInput.insertAdjacentHTML("afterend", [4, 3, 2, 1, 0].map(step => "<span>" + text(step) + "</span>").join(""));
   redraw();
 });
 speedInput.dispatchEvent(new Event("change"));
+speedInput.addEventListener("focus", () => speedInput.select());
+const notesToggle = document.getElementById("notesToggle");
+function showNotes(visible) {  // hiding is for looking only: they stay in the file
+  document.body.classList.toggle("nonotes", !visible);
+  notesToggle.textContent = visible ? "Esconder notas" : "Mostrar notas";
+}
+notesToggle.addEventListener("click", () => showNotes(document.body.classList.contains("nonotes")));
 // Embedded (Teams): no file picker nor download.
 if (window.self !== window.top) saveButton.replaceWith(saveButton = Object.assign(document.createElement("div"), {textContent: "Para salvar as notas, abra o HTML no navegador."}));
 
